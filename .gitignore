@@ -1,1 +1,105 @@
+# ---- Owner-specified ----
 MENA_MEDICAL_BUILD_SCOPE.md
+
+# ---- Local environments and tools (never commit) ----
+.env*
+.env/
+.venv/
+venv/
+env/
+tools/
+.conda/
+conda-meta/
+
+# ---- Models and weights (download locally, never commit) ----
+models/
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.h5
+*.npz
+
+# ---- Runtime binaries (llama.cpp etc.; fetch per docs/LOCAL_SETUP.md) ----
+runtime/
+*.exe
+*.dll
+*.so
+*.dylib
+*.lib
+*.pdb
+
+# ---- Downloads / temp ----
+downloads/
+tmp/
+temp/
+*.tmp
+*.part
+*.partial
+*.zip
+*.tar.gz
+*.7z
+
+# ---- Python build artifacts ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+*.spec
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ---- Logs ----
+logs/
+*.log
+
+# ---- Local configuration and secrets ----
+config/local*.json
+config/*.local.*
+.env.*
+*.env
+secrets/
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+id_rsa*
+id_ed25519*
+credentials*.json
+token*.json
+
+# ---- Local databases / SQLite sidecars ----
+*.sqlite-journal
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm
+
+# ---- Editors / OS ----
+.vscode/
+.idea/
+*.swp
+*~
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# ---- Keep tracked (explicit re-includes) ----
+!environment.yml
+!scripts/
+!scripts/**
+!docs/
+!docs/**
+!licenses/
+!licenses/**
+Mena_Medical_Grant_Proposal.pdf
