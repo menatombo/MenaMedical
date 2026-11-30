@@ -1,0 +1,54 @@
+"""Command-line launcher for the development prototype."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from typing import List, Optional
+
+from . import APP_NAME, APP_VERSION
+from .paths import AppPaths
+from .services import AppServices
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(prog="mena_medical", description=f"{APP_NAME} development prototype")
+    parser.add_argument("--data-dir", help="Writable data folder (default: <app root>/data).")
+    parser.add_argument("--smoke-test", action="store_true",
+                        help="Build the GUI off-screen, open one topic and one search, then exit.")
+    parser.add_argument("--status", action="store_true", help="Print startup status and exit (no GUI).")
+    args = parser.parse_args(argv)
+
+    paths = AppPaths.discover(data_dir=args.data_dir)
+    services = AppServices.create(paths)
+    try:
+        if args.status:
+            print(f"{APP_NAME} {APP_VERSION} ({services.build_kind})")
+            print(f"App root: {paths.root}")
+            print(f"Data dir: {services.paths.data_dir}")
+            print(services.status.summary())
+            avail = services.inference.availability()
+            print(f"{avail.label} \u2014 {avail.detail}")
+            for w in services.status.warnings:
+                print(f"Notice: {w}")
+            return 0
+        from .ui.app import run_app, run_smoke_test  # lazy: tkinter only when needed
+        if args.smoke_test:
+            obs = run_smoke_test(services)
+            ok = (len(obs["tiles"]) == 9 and "SYNTHETIC TEST FIXTURE" in str(obs["topic_text"])
+                  and obs["final_view"] == "home")
+            print(f"GUI smoke test: {'PASS' if ok else 'FAIL'}")
+            print(f"  tiles: {', '.join(obs['tiles'])}")
+            print(f"  columns at 500px / 1200px: {obs['columns_at_500px']} / {obs['columns_at_1200px']}")
+            print(f"  search 'amber' -> {obs['search_results']}")
+            print(f"  {obs['status']}")
+            print(f"  {obs['ai']}")
+            return 0 if ok else 1
+        run_app(services)
+        return 0
+    finally:
+        services.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

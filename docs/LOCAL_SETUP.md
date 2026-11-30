@@ -110,3 +110,40 @@ All 16 tokens went to the Harmony reasoning channel (`reasoning_content`), so `c
 real requests need a larger `max_tokens`. `scripts\start-llama-server.ps1` was also launched (CPU)
 and reached /health ok on 127.0.0.1:61199. Servers were stopped with Stop-Process afterwards.
 Times are from a warm OS file cache, so a cold first load will be slower.
+
+## 6. Development prototype: run, test, data paths (added 2026-11-30)
+
+Standard library only (Tkinter + sqlite3); nothing extra was installed into
+`.env`. Both entry scripts resolve everything from their own folder, so they
+work from any working directory and from paths with spaces.
+
+```powershell
+# Launch the GUI
+C:\Users\Imago\Desktop\MenaMedical\.env\python.exe C:\Users\Imago\Desktop\MenaMedical\run_mena_medical.py
+# Print startup status only (no window)
+C:\Users\Imago\Desktop\MenaMedical\.env\python.exe C:\Users\Imago\Desktop\MenaMedical\run_mena_medical.py --status
+# Off-screen GUI smoke test (prints PASS/FAIL)
+C:\Users\Imago\Desktop\MenaMedical\.env\python.exe C:\Users\Imago\Desktop\MenaMedical\run_mena_medical.py --smoke-test
+# Automated tests (unittest)
+C:\Users\Imago\Desktop\MenaMedical\.env\python.exe C:\Users\Imago\Desktop\MenaMedical\run_tests.py
+```
+
+Writable data: the app creates `data\mena_medical_dev.sqlite3` (gitignored)
+and rebuilds it from `knowledge\fixtures\` when the fixtures change. Override
+the location, in order of precedence, with `--data-dir DIR`, the
+`MENA_MEDICAL_DATA_DIR` environment variable (process-level only; nothing is
+set system-wide), or `"data_dir"` in `config\settings.local.json` (relative
+paths resolve against the app root). If the folder is not writable or the file
+is damaged, the app uses a temporary in-memory copy and says so in the status
+line; it never deletes a damaged file.
+
+Settings: `config\settings.json` (tracked defaults) and optional
+`config\settings.local.json` (gitignored). Unknown keys, wrong types and
+malformed files fall back to synthetic development mode.
+
+Running Python creates `__pycache__\` folders (gitignored). The manual GUI
+check is in `docs\MANUAL_SMOKE_TEST.md`.
+
+System prerequisites not yet bundled: a Python 3.12 interpreter with Tk 8.6
+and SQLite (FTS5 optional). A packaged build (PyInstaller one-directory) is
+planned in `docs\ROADMAP.md` phase 2; no installer exists yet.

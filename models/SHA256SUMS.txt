@@ -1,0 +1,1 @@
+27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901  gpt-oss-20b-GGUF/gpt-oss-20b-MXFP4.gguf

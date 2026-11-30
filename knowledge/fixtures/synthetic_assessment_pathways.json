@@ -1,0 +1,317 @@
+{
+  "fixture_format": 1,
+  "fixture_set": "mena-medical-synthetic-pathways",
+  "content_class": "synthetic",
+  "is_synthetic": true,
+  "notice": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE. These pathways are fictional, nonmedical scenarios (a pretend robot and a pretend houseplant) used only to test the deterministic engine.",
+  "release_id": "synthetic-dev-0001",
+  "pathways": [
+    {
+      "pathway_id": "synthetic.robot_maintenance",
+      "version": "1.0.0-synthetic",
+      "title": "[SYNTHETIC] Pretend robot maintenance check",
+      "content_class": "synthetic",
+      "is_synthetic": true,
+      "start": "q_power",
+      "notes": "Fictional, nonmedical test pathway used to exercise the engine. Not a clinical algorithm.",
+      "nodes": [
+        {
+          "id": "q_power",
+          "type": "question",
+          "prompt": "[SYNTHETIC] What is the pretend robot's power light doing?",
+          "answer_type": "choice",
+          "allow_unknown": true,
+          "options": [
+            {
+              "value": "on",
+              "label": "On"
+            },
+            {
+              "value": "off",
+              "label": "Off"
+            },
+            {
+              "value": "flickering",
+              "label": "Flickering"
+            }
+          ]
+        },
+        {
+          "id": "q_beeps",
+          "type": "question",
+          "prompt": "[SYNTHETIC] How many pretend beeps did the robot make (0-20)?",
+          "answer_type": "integer",
+          "min": 0,
+          "max": 20,
+          "allow_unknown": true
+        },
+        {
+          "id": "q_glitter",
+          "type": "question",
+          "prompt": "[SYNTHETIC] Is the pretend robot puffing pretend glitter smoke?",
+          "answer_type": "boolean",
+          "allow_unknown": true
+        },
+        {
+          "id": "q_oil",
+          "type": "question",
+          "prompt": "[SYNTHETIC] What is the pretend oil gauge showing?",
+          "answer_type": "choice",
+          "allow_unknown": true,
+          "options": [
+            {
+              "value": "full",
+              "label": "Full"
+            },
+            {
+              "value": "low",
+              "label": "Low"
+            },
+            {
+              "value": "empty",
+              "label": "Empty"
+            }
+          ]
+        },
+        {
+          "id": "t_off",
+          "type": "terminal",
+          "prompt": "[SYNTHETIC] End point: pretend robot is switched off.",
+          "protocol_ids": [
+            "synthetic.protocol.robot_off"
+          ]
+        },
+        {
+          "id": "t_refill",
+          "type": "terminal",
+          "prompt": "[SYNTHETIC] End point: pretend oil refill placeholder.",
+          "protocol_ids": [
+            "synthetic.protocol.robot_oil"
+          ]
+        },
+        {
+          "id": "t_end",
+          "type": "terminal",
+          "prompt": "[SYNTHETIC] End point: pretend maintenance pathway finished.",
+          "protocol_ids": [
+            "synthetic.protocol.robot_end"
+          ]
+        },
+        {
+          "id": "c_sandbox",
+          "type": "question",
+          "prompt": "[SYNTHETIC] CRITICAL TEST STATE: has the pretend robot been moved to the pretend sandbox?",
+          "answer_type": "boolean",
+          "critical": true
+        },
+        {
+          "id": "c_end",
+          "type": "terminal",
+          "prompt": "[SYNTHETIC] CRITICAL TEST END POINT: pretend escalation placeholder.",
+          "critical": true,
+          "protocol_ids": [
+            "synthetic.protocol.robot_escalation"
+          ]
+        }
+      ],
+      "transitions": [
+        {
+          "from": "q_power",
+          "priority": 10,
+          "when": {
+            "op": "eq",
+            "question": "q_power",
+            "value": "off"
+          },
+          "to": "t_off"
+        },
+        {
+          "from": "q_power",
+          "priority": 0,
+          "when": {
+            "op": "always"
+          },
+          "to": "q_beeps"
+        },
+        {
+          "from": "q_beeps",
+          "priority": 0,
+          "when": {
+            "op": "always"
+          },
+          "to": "q_glitter"
+        },
+        {
+          "from": "q_glitter",
+          "priority": 0,
+          "when": {
+            "op": "always"
+          },
+          "to": "q_oil"
+        },
+        {
+          "from": "q_oil",
+          "priority": 10,
+          "when": {
+            "op": "in",
+            "question": "q_oil",
+            "values": [
+              "low",
+              "empty"
+            ]
+          },
+          "to": "t_refill"
+        },
+        {
+          "from": "q_oil",
+          "priority": 0,
+          "when": {
+            "op": "always"
+          },
+          "to": "t_end"
+        },
+        {
+          "from": "c_sandbox",
+          "priority": 0,
+          "when": {
+            "op": "always"
+          },
+          "to": "c_end"
+        }
+      ],
+      "escalations": [
+        {
+          "id": "esc_glitter",
+          "priority": 100,
+          "when": {
+            "op": "eq",
+            "question": "q_glitter",
+            "value": true
+          },
+          "target": "c_sandbox",
+          "reason": "[SYNTHETIC] Pretend glitter smoke reported (test escalation)."
+        },
+        {
+          "id": "esc_beeps",
+          "priority": 50,
+          "when": {
+            "op": "gte",
+            "question": "q_beeps",
+            "value": 15
+          },
+          "target": "c_end",
+          "reason": "[SYNTHETIC] Fifteen or more pretend beeps (test escalation)."
+        }
+      ]
+    },
+    {
+      "pathway_id": "synthetic.houseplant_watering",
+      "version": "1.0.0-synthetic",
+      "title": "[SYNTHETIC] Pretend houseplant watering check",
+      "content_class": "synthetic",
+      "is_synthetic": true,
+      "start": "q_soil",
+      "nodes": [
+        {
+          "id": "q_soil",
+          "type": "question",
+          "prompt": "[SYNTHETIC] How does the pretend soil feel?",
+          "answer_type": "choice",
+          "allow_unknown": true,
+          "options": [
+            {
+              "value": "dry",
+              "label": "Dry"
+            },
+            {
+              "value": "damp",
+              "label": "Damp"
+            },
+            {
+              "value": "soggy",
+              "label": "Soggy"
+            }
+          ]
+        },
+        {
+          "id": "q_glowing",
+          "type": "question",
+          "prompt": "[SYNTHETIC] Is the pretend plant glowing purple?",
+          "answer_type": "boolean",
+          "allow_unknown": true
+        },
+        {
+          "id": "t_water",
+          "type": "terminal",
+          "prompt": "[SYNTHETIC] End point: pretend watering placeholder."
+        },
+        {
+          "id": "t_wait",
+          "type": "terminal",
+          "prompt": "[SYNTHETIC] End point: pretend waiting placeholder."
+        },
+        {
+          "id": "t_unsure",
+          "type": "terminal",
+          "prompt": "[SYNTHETIC] End point: not enough information (test of unknown handling)."
+        },
+        {
+          "id": "c_purple",
+          "type": "terminal",
+          "prompt": "[SYNTHETIC] CRITICAL TEST END POINT: pretend purple glow escalation.",
+          "critical": true
+        }
+      ],
+      "transitions": [
+        {
+          "from": "q_soil",
+          "priority": 0,
+          "when": {
+            "op": "always"
+          },
+          "to": "q_glowing"
+        },
+        {
+          "from": "q_glowing",
+          "priority": 20,
+          "when": {
+            "op": "unknown",
+            "question": "q_soil"
+          },
+          "to": "t_unsure"
+        },
+        {
+          "from": "q_glowing",
+          "priority": 10,
+          "when": {
+            "op": "eq",
+            "question": "q_soil",
+            "value": "dry"
+          },
+          "to": "t_water"
+        },
+        {
+          "from": "q_glowing",
+          "priority": 0,
+          "when": {
+            "op": "always"
+          },
+          "to": "t_wait"
+        }
+      ],
+      "escalations": [
+        {
+          "id": "esc_purple",
+          "priority": 10,
+          "when": {
+            "op": "eq",
+            "question": "q_glowing",
+            "value": true
+          },
+          "target": "c_purple",
+          "reason": "[SYNTHETIC] Pretend purple glow (test escalation)."
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "_comment": "Shipped defaults. Local overrides go in config/settings.local.json (gitignored). Missing or invalid values fail closed to synthetic development mode. Clinical content cannot be enabled in this build.",
+  "content_channel": "synthetic",
+  "font_scale": 1.0,
+  "ai_assistant_enabled": false
+}

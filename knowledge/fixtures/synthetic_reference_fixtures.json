@@ -1,0 +1,250 @@
+{
+  "fixture_format": 1,
+  "fixture_set": "mena-medical-synthetic-reference",
+  "content_class": "synthetic",
+  "is_synthetic": true,
+  "notice": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE. Every entry in this file is fictional placeholder text for testing layout, navigation and search. It contains no first-aid instructions and must never be used in an emergency.",
+  "release": {
+    "release_id": "synthetic-dev-0001",
+    "label": "Synthetic development fixtures (not medical guidance)",
+    "content_version": "0.0.1-synthetic"
+  },
+  "source": {
+    "source_id": "synthetic-fixture-source",
+    "title": "No real source: synthetic fixture written for software testing",
+    "notes": "Placeholder provenance record. It does not cite or represent any real publication."
+  },
+  "categories": [
+    {
+      "category_id": "navigation",
+      "title": "Emergency topics (navigation only)",
+      "sort_order": 1
+    }
+  ],
+  "topics": [
+    {
+      "topic_id": "bleeding",
+      "category_id": "navigation",
+      "title": "Bleeding",
+      "aliases": [
+        "blood"
+      ],
+      "sort_order": 1,
+      "is_life_threatening_access": false
+    },
+    {
+      "topic_id": "burns",
+      "category_id": "navigation",
+      "title": "Burns",
+      "aliases": [
+        "burn",
+        "scald"
+      ],
+      "sort_order": 2,
+      "is_life_threatening_access": false
+    },
+    {
+      "topic_id": "broken_bones",
+      "category_id": "navigation",
+      "title": "Broken bones",
+      "aliases": [
+        "fracture",
+        "broken bone"
+      ],
+      "sort_order": 3,
+      "is_life_threatening_access": false
+    },
+    {
+      "topic_id": "sprains",
+      "category_id": "navigation",
+      "title": "Sprains",
+      "aliases": [
+        "sprain",
+        "twisted"
+      ],
+      "sort_order": 4,
+      "is_life_threatening_access": false
+    },
+    {
+      "topic_id": "choking",
+      "category_id": "navigation",
+      "title": "Choking",
+      "aliases": [
+        "choke"
+      ],
+      "sort_order": 5,
+      "is_life_threatening_access": false
+    },
+    {
+      "topic_id": "cpr",
+      "category_id": "navigation",
+      "title": "CPR",
+      "aliases": [
+        "unresponsive",
+        "cardiopulmonary resuscitation"
+      ],
+      "sort_order": 6,
+      "is_life_threatening_access": false
+    },
+    {
+      "topic_id": "poisoning",
+      "category_id": "navigation",
+      "title": "Poisoning",
+      "aliases": [
+        "poison"
+      ],
+      "sort_order": 7,
+      "is_life_threatening_access": false
+    },
+    {
+      "topic_id": "allergic_reactions",
+      "category_id": "navigation",
+      "title": "Allergic reactions",
+      "aliases": [
+        "allergy",
+        "allergic"
+      ],
+      "sort_order": 8,
+      "is_life_threatening_access": false
+    },
+    {
+      "topic_id": "head_injuries",
+      "category_id": "navigation",
+      "title": "Head injuries",
+      "aliases": [
+        "head injury",
+        "concussion"
+      ],
+      "sort_order": 9,
+      "is_life_threatening_access": false
+    }
+  ],
+  "records": [
+    {
+      "record_id": "synthetic.bleeding.01",
+      "topic_id": "bleeding",
+      "title": "[SYNTHETIC] Bleeding placeholder entry 1",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Placeholder entry 1 for the Bleeding topic tile. This fictional text exists only to test layout, navigation and search in the development build. It contains no instructions of any kind. Test keyword: amber-lantern.",
+      "sort_order": 1
+    },
+    {
+      "record_id": "synthetic.bleeding.02",
+      "topic_id": "bleeding",
+      "title": "[SYNTHETIC] Bleeding placeholder entry 2",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Placeholder entry 2 for the Bleeding topic tile. This fictional text exists only to test layout, navigation and search in the development build. It contains no instructions of any kind. Test keyword: cobalt-lantern.",
+      "sort_order": 2
+    },
+    {
+      "record_id": "synthetic.burns.01",
+      "topic_id": "burns",
+      "title": "[SYNTHETIC] Burns placeholder entry 1",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Placeholder entry 1 for the Burns topic tile. This fictional text exists only to test layout, navigation and search in the development build. It contains no instructions of any kind. Test keyword: fern-lantern.",
+      "sort_order": 1
+    },
+    {
+      "record_id": "synthetic.burns.02",
+      "topic_id": "burns",
+      "title": "[SYNTHETIC] Burns placeholder entry 2",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Placeholder entry 2 for the Burns topic tile. This fictional text exists only to test layout, navigation and search in the development build. It contains no instructions of any kind. Test keyword: granite-lantern.",
+      "sort_order": 2
+    },
+    {
+      "record_id": "synthetic.broken_bones.01",
+      "topic_id": "broken_bones",
+      "title": "[SYNTHETIC] Broken bones placeholder entry 1",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Placeholder entry 1 for the Broken bones topic tile. This fictional text exists only to test layout, navigation and search in the development build. It contains no instructions of any kind. Test keyword: heron-lantern.",
+      "sort_order": 1
+    },
+    {
+      "record_id": "synthetic.broken_bones.02",
+      "topic_id": "broken_bones",
+      "title": "[SYNTHETIC] Broken bones placeholder entry 2",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Placeholder entry 2 for the Broken bones topic tile. This fictional text exists only to test layout, navigation and search in the development build. It contains no instructions of any kind. Test keyword: indigo-lantern.",
+      "sort_order": 2
+    },
+    {
+      "record_id": "synthetic.sprains.01",
+      "topic_id": "sprains",
+      "title": "[SYNTHETIC] Sprains placeholder entry 1",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Placeholder entry 1 for the Sprains topic tile. This fictional text exists only to test layout, navigation and search in the development build. It contains no instructions of any kind. Test keyword: juniper-lantern.",
+      "sort_order": 1
+    },
+    {
+      "record_id": "synthetic.sprains.02",
+      "topic_id": "sprains",
+      "title": "[SYNTHETIC] Sprains placeholder entry 2",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Placeholder entry 2 for the Sprains topic tile. This fictional text exists only to test layout, navigation and search in the development build. It contains no instructions of any kind. Test keyword: kestrel-lantern.",
+      "sort_order": 2
+    },
+    {
+      "record_id": "synthetic.choking.01",
+      "topic_id": "choking",
+      "title": "[SYNTHETIC] Choking placeholder entry 1",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Placeholder entry 1 for the Choking topic tile. This fictional text exists only to test layout, navigation and search in the development build. It contains no instructions of any kind. Test keyword: lilac-lantern.",
+      "sort_order": 1
+    },
+    {
+      "record_id": "synthetic.choking.02",
+      "topic_id": "choking",
+      "title": "[SYNTHETIC] Choking placeholder entry 2",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Placeholder entry 2 for the Choking topic tile. This fictional text exists only to test layout, navigation and search in the development build. It contains no instructions of any kind. Test keyword: marble-lantern.",
+      "sort_order": 2
+    },
+    {
+      "record_id": "synthetic.cpr.01",
+      "topic_id": "cpr",
+      "title": "[SYNTHETIC] CPR placeholder entry 1",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Placeholder entry 1 for the CPR topic tile. This fictional text exists only to test layout, navigation and search in the development build. It contains no instructions of any kind. Test keyword: nickel-lantern.",
+      "sort_order": 1
+    },
+    {
+      "record_id": "synthetic.cpr.02",
+      "topic_id": "cpr",
+      "title": "[SYNTHETIC] CPR placeholder entry 2",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Placeholder entry 2 for the CPR topic tile. This fictional text exists only to test layout, navigation and search in the development build. It contains no instructions of any kind. Test keyword: opal-lantern.",
+      "sort_order": 2
+    },
+    {
+      "record_id": "synthetic.poisoning.01",
+      "topic_id": "poisoning",
+      "title": "[SYNTHETIC] Poisoning placeholder entry 1",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Placeholder entry 1 for the Poisoning topic tile. This fictional text exists only to test layout, navigation and search in the development build. It contains no instructions of any kind. Test keyword: pebble-lantern.",
+      "sort_order": 1
+    },
+    {
+      "record_id": "synthetic.poisoning.02",
+      "topic_id": "poisoning",
+      "title": "[SYNTHETIC] Poisoning placeholder entry 2",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Placeholder entry 2 for the Poisoning topic tile. This fictional text exists only to test layout, navigation and search in the development build. It contains no instructions of any kind. Test keyword: quartz-lantern.",
+      "sort_order": 2
+    },
+    {
+      "record_id": "synthetic.allergic_reactions.01",
+      "topic_id": "allergic_reactions",
+      "title": "[SYNTHETIC] Allergic reactions placeholder entry 1",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Placeholder entry 1 for the Allergic reactions topic tile. This fictional text exists only to test layout, navigation and search in the development build. It contains no instructions of any kind. Test keyword: russet-lantern.",
+      "sort_order": 1
+    },
+    {
+      "record_id": "synthetic.allergic_reactions.02",
+      "topic_id": "allergic_reactions",
+      "title": "[SYNTHETIC] Allergic reactions placeholder entry 2",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Placeholder entry 2 for the Allergic reactions topic tile. This fictional text exists only to test layout, navigation and search in the development build. It contains no instructions of any kind. Test keyword: saffron-lantern.",
+      "sort_order": 2
+    },
+    {
+      "record_id": "synthetic.head_injuries.01",
+      "topic_id": "head_injuries",
+      "title": "[SYNTHETIC] Head injuries placeholder entry 1",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Placeholder entry 1 for the Head injuries topic tile. This fictional text exists only to test layout, navigation and search in the development build. It contains no instructions of any kind. Test keyword: tulip-lantern.",
+      "sort_order": 1
+    },
+    {
+      "record_id": "synthetic.head_injuries.02",
+      "topic_id": "head_injuries",
+      "title": "[SYNTHETIC] Head injuries placeholder entry 2",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Placeholder entry 2 for the Head injuries topic tile. This fictional text exists only to test layout, navigation and search in the development build. It contains no instructions of any kind. Test keyword: umber-lantern.",
+      "sort_order": 2
+    }
+  ]
+}
