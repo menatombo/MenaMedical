@@ -7,6 +7,7 @@ authoritative validator; the JSON Schema file is published documentation.
 
 from __future__ import annotations
 
+import enum
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
@@ -29,12 +30,54 @@ _QUESTION_KEYS = {"id", "type", "prompt", "answer_type", "options", "allow_unkno
 _TERMINAL_KEYS = {"id", "type", "prompt", "critical", "protocol_ids"}
 _OPTION_KEYS = {"value", "label"}
 _TRANSITION_KEYS = {"from", "priority", "when", "to"}
-_ESCALATION_KEYS = {"id", "priority", "when", "target", "reason"}
+_ESCALATION_KEYS = {"id", "priority", "when", "target", "reason", "on_unknown"}
 
 
 # ---------------------------------------------------------------------------
-# Predicates
+# Predicates: explicit three-valued (Kleene) logic
 # ---------------------------------------------------------------------------
+class Truth(enum.Enum):
+    """Result of evaluating a predicate. UNKNOWN means the answers needed to
+    decide are missing or were recorded as "unknown". UNKNOWN is never
+    treated as TRUE (and, unlike a Boolean, negating it stays UNKNOWN)."""
+
+    TRUE = "true"
+    FALSE = "false"
+    UNKNOWN = "unknown"
+
+    def __bool__(self):  # pragma: no cover - guard against accidental truthiness
+        raise TypeError("Truth values must be compared explicitly (e.g. is Truth.TRUE).")
+
+
+T, F, U = Truth.TRUE, Truth.FALSE, Truth.UNKNOWN
+
+
+def t_not(a: Truth) -> Truth:
+    return F if a is T else T if a is F else U
+
+
+def t_and(values) -> Truth:
+    values = list(values)
+    if any(v is F for v in values):
+        return F
+    if any(v is U for v in values):
+        return U
+    return T
+
+
+def t_or(values) -> Truth:
+    values = list(values)
+    if any(v is T for v in values):
+        return T
+    if any(v is U for v in values):
+        return U
+    return F
+
+
+def _of(flag: bool) -> Truth:
+    return T if flag else F
+
+
 @dataclass(frozen=True)
 class Predicate:
     op: str
@@ -43,15 +86,28 @@ class Predicate:
     values: Tuple[Any, ...] = ()
     children: Tuple["Predicate", ...] = ()
 
-    def evaluate(self, answers: Mapping[str, Any]) -> bool:
-        return _EVALUATORS[self.op](self, answers)
+    def evaluate3(self, answers: Mapping[str, Any]) -> Truth:
+        result = _EVALUATORS[self.op](self, answers)
+        if not isinstance(result, Truth):  # defensive: evaluators must return Truth
+            raise PathwayDefinitionError("Predicate evaluation produced an invalid value.")
+        return result
+
+    def holds(self, answers: Mapping[str, Any]) -> bool:
+        """True only when the predicate is definitely TRUE."""
+        return self.evaluate3(answers) is T
+
+    def questions(self) -> Tuple[str, ...]:
+        found = [self.question] if self.question else []
+        for c in self.children:
+            found.extend(c.questions())
+        return tuple(dict.fromkeys(found))
 
 
 def _known(answers: Mapping[str, Any], qid: str) -> Tuple[bool, Any]:
     if qid not in answers:
         return False, None
     value = answers[qid]
-    if value == UNKNOWN:
+    if isinstance(value, str) and value == UNKNOWN:
         return False, None
     return True, value
 
@@ -61,47 +117,30 @@ def _same(a: Any, b: Any) -> bool:
     return type(a) is type(b) and a == b
 
 
-def _eval_eq(p, answers):
+def _compare(p, answers, test) -> Truth:
     ok, v = _known(answers, p.question)
-    return ok and _same(v, p.value)
+    if not ok:
+        return U  # missing or "unknown" answers can never decide a comparison
+    return _of(test(v))
 
 
-def _eval_neq(p, answers):
-    # Unanswered or unknown never satisfies "not equal": missing data must not
-    # be treated as reassuring.
-    ok, v = _known(answers, p.question)
-    return ok and not _same(v, p.value)
-
-
-def _eval_in(p, answers):
-    ok, v = _known(answers, p.question)
-    return ok and any(_same(v, x) for x in p.values)
-
-
-def _eval_gte(p, answers):
-    ok, v = _known(answers, p.question)
-    return ok and v >= p.value
-
-
-def _eval_lte(p, answers):
-    ok, v = _known(answers, p.question)
-    return ok and v <= p.value
-
-
-_EVALUATORS: Dict[str, Callable[[Predicate, Mapping[str, Any]], bool]] = {
-    "always": lambda p, a: True,
-    "eq": _eval_eq,
-    "neq": _eval_neq,
-    "in": _eval_in,
-    "gte": _eval_gte,
-    "lte": _eval_lte,
-    "answered": lambda p, a: p.question in a and a[p.question] != UNKNOWN,
-    "unknown": lambda p, a: a.get(p.question) == UNKNOWN,
-    "all": lambda p, a: all(c.evaluate(a) for c in p.children),
-    "any": lambda p, a: any(c.evaluate(a) for c in p.children),
-    "not": lambda p, a: not p.children[0].evaluate(a),
+_EVALUATORS: Dict[str, Callable[[Predicate, Mapping[str, Any]], Truth]] = {
+    "always": lambda p, a: T,
+    "eq": lambda p, a: _compare(p, a, lambda v: _same(v, p.value)),
+    "neq": lambda p, a: _compare(p, a, lambda v: not _same(v, p.value)),
+    "in": lambda p, a: _compare(p, a, lambda v: any(_same(v, x) for x in p.values)),
+    "gte": lambda p, a: _compare(p, a, lambda v: v >= p.value),
+    "lte": lambda p, a: _compare(p, a, lambda v: v <= p.value),
+    # Data-availability predicates are two-valued by design: whether an answer
+    # was given (or was explicitly "unknown") is itself always known.
+    "answered": lambda p, a: _of(_known(a, p.question)[0]),
+    "unknown": lambda p, a: _of(p.question in a and isinstance(a[p.question], str) and a[p.question] == UNKNOWN),
+    "all": lambda p, a: t_and(c.evaluate3(a) for c in p.children),
+    "any": lambda p, a: t_or(c.evaluate3(a) for c in p.children),
+    "not": lambda p, a: t_not(p.children[0].evaluate3(a)),
 }
 ALLOWED_OPERATORS = frozenset(_EVALUATORS)
+ESCALATION_ON_UNKNOWN = ("escalate", "flag")
 
 
 # ---------------------------------------------------------------------------
@@ -150,6 +189,7 @@ class Escalation:
     when: Predicate
     target: str
     reason: str
+    on_unknown: str = "flag"
     when_raw: Any = field(compare=False, default=None)
 
 
@@ -182,6 +222,14 @@ class _Problems:
 
     def add(self, msg: str) -> None:
         self.items.append(msg)
+
+
+def _key(v: Any) -> Optional[str]:
+    """Return v if it can safely be used as an identifier/dict key, else None.
+    Every definition-supplied value is passed through this before any dict or
+    set lookup, so malformed values (lists, dicts, None, numbers) produce a
+    PathwayDefinitionError instead of a TypeError."""
+    return v if isinstance(v, str) else None
 
 
 def _is_int(v: Any) -> bool:
@@ -251,8 +299,8 @@ def _parse_predicate(raw: Any, nodes: Dict[str, Node], where: str, problems: _Pr
                 return None
             children.append(c)
         return Predicate(op, children=tuple(children))
-    qid = raw["question"]
-    node = nodes.get(qid) if isinstance(qid, str) else None
+    qid = _key(raw["question"])
+    node = nodes.get(qid) if qid is not None else None
     if node is None or node.node_type != "question":
         problems.add(f"{where}: predicate refers to an unknown question.")
         return None
@@ -369,6 +417,8 @@ def parse_pathway(raw: Any) -> Pathway:
     problems = _Problems()
     if not isinstance(raw, dict):
         raise PathwayDefinitionError("Pathway definition must be a JSON object.")
+    if not all(isinstance(k, str) for k in raw):
+        raise PathwayDefinitionError("Invalid pathway definition.", ["field names must be strings."])
     extra = set(raw) - _TOP_KEYS
     missing = _TOP_REQUIRED - set(raw)
     if extra:
@@ -406,7 +456,7 @@ def parse_pathway(raw: Any) -> Pathway:
         nodes[node.node_id] = node
     if problems.items:
         raise PathwayDefinitionError("Invalid pathway definition.", problems.items)
-    if raw["start"] not in nodes:
+    if _key(raw["start"]) is None or raw["start"] not in nodes:
         problems.add("start refers to an unknown node.")
     if not any(n.is_terminal for n in nodes.values()):
         problems.add("pathway has no terminal node.")
@@ -417,7 +467,9 @@ def parse_pathway(raw: Any) -> Pathway:
         if not isinstance(rt, dict) or set(rt) != _TRANSITION_KEYS:
             problems.add(f"{where}: needs exactly {sorted(_TRANSITION_KEYS)}.")
             continue
-        src, dst = nodes.get(rt["from"]), nodes.get(rt["to"])
+        fk, tk = _key(rt["from"]), _key(rt["to"])
+        src = nodes.get(fk) if fk is not None else None
+        dst = nodes.get(tk) if tk is not None else None
         if src is None or dst is None:
             problems.add(f"{where}: refers to an unknown node.")
             continue
@@ -461,12 +513,16 @@ def parse_pathway(raw: Any) -> Pathway:
         if not _is_int(re_["priority"]) or re_["priority"] in esc_prios:
             problems.add(f"{where}: priority must be a unique integer.")
             continue
-        target = nodes.get(re_["target"])
+        target_key = _key(re_["target"])
+        target = nodes.get(target_key) if target_key is not None else None
         if target is None or not target.critical:
             problems.add(f"{where}: target must be an existing node marked critical.")
             continue
         if not _text(re_["reason"]):
             problems.add(f"{where}: reason must be non-empty text.")
+            continue
+        if _key(re_["on_unknown"]) not in ESCALATION_ON_UNKNOWN:
+            problems.add(f"{where}: on_unknown must be one of {ESCALATION_ON_UNKNOWN} (decided by clinical reviewers).")
             continue
         if isinstance(re_["when"], dict) and re_["when"].get("op") == "always":
             problems.add(f"{where}: an escalation cannot be unconditional.")
@@ -476,7 +532,8 @@ def parse_pathway(raw: Any) -> Pathway:
             continue
         esc_ids.add(re_["id"])
         esc_prios.add(re_["priority"])
-        escalations.append(Escalation(re_["id"], re_["priority"], pred, target.node_id, re_["reason"], re_["when"]))
+        escalations.append(Escalation(re_["id"], re_["priority"], pred, target.node_id, re_["reason"],
+                                      re_["on_unknown"], re_["when"]))
 
     if problems.items:
         raise PathwayDefinitionError("Invalid pathway definition.", problems.items)

@@ -50,6 +50,19 @@ class InvalidTransitionError(AssessmentError):
     """The requested action is not allowed from the current session state."""
 
 
+class StateValidationError(InvalidTransitionError):
+    """A saved/restored assessment state failed structural or semantic validation.
+    The engine never partially trusts such a state."""
+
+
+class PathwayNotCurrentError(InvalidTransitionError):
+    """The session's pathway version was withdrawn or superseded; progression is blocked."""
+
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
+
 class TerminalStateError(InvalidTransitionError):
     """The session has reached a terminal node; only reset or audited actions are allowed."""
 

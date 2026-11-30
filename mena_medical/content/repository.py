@@ -12,9 +12,12 @@ from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 from ..assessment.definition import Pathway, parse_pathway
+from ..assessment.engine import (CONTENT_ACTIVE, CONTENT_MISSING, CONTENT_SUPERSEDED, CONTENT_WITHDRAWN,
+                                 PathwayStatus)
 from ..config import ContentGate
 from ..errors import ContentGateError, KnowledgeStoreError, PathwayDefinitionError, PathwayUnavailableError
-from .search import build_haystack, detect_fts5, fts_match_expression, like_patterns, tokenize
+from .search import (build_haystack, detect_fts5, fts_match_expression, like_patterns, token_prefix_match,
+                     tokenize)
 
 SEARCH_MODE_FTS5 = "fts5"
 SEARCH_MODE_FALLBACK = "basic"
@@ -96,7 +99,8 @@ class ContentRepository:
             if self.fts_available:
                 conn.execute("DROP TABLE IF EXISTS reference_fts")
                 conn.execute("CREATE VIRTUAL TABLE reference_fts USING fts5("
-                             "record_id UNINDEXED, content_class UNINDEXED, haystack, tokenize='unicode61')")
+                             "record_id UNINDEXED, content_class UNINDEXED, haystack,"
+                             " tokenize='unicode61 remove_diacritics 0')")
                 conn.execute("INSERT INTO reference_fts(record_id, content_class, haystack)"
                              " SELECT record_id, content_class, haystack FROM reference_search_text")
             conn.execute("COMMIT")
@@ -149,15 +153,15 @@ class ContentRepository:
             return []
         results: List[SearchResult] = []
         for t in self.list_topics():
-            hay = " ".join((t.title,) + t.aliases).lower()
-            if all(tok in hay for tok in tokens):
+            if token_prefix_match(tokens, " ".join((t.title,) + t.aliases)):
                 results.append(SearchResult("topic", t.topic_id, None, t.title, "Topic"))
         where, params = self._record_filter()
         if self.search_mode == SEARCH_MODE_FTS5:
             sql = (f"SELECT {self._RECORD_COLS} FROM reference_fts f"
                    " JOIN reference_records r ON r.record_id = f.record_id"
+                   " JOIN topics t ON t.topic_id = r.topic_id"
                    f" WHERE reference_fts MATCH ? AND f.content_class = ? AND {where}"
-                   " ORDER BY bm25(reference_fts), r.sort_order LIMIT ?")
+                   " ORDER BY t.sort_order, r.sort_order, r.record_id LIMIT ?")
             args = (fts_match_expression(tokens), self.gate.content_class, *params, limit)
         else:
             likes = like_patterns(tokens)
@@ -166,7 +170,7 @@ class ContentRepository:
                    " JOIN reference_records r ON r.record_id = s.record_id"
                    " JOIN topics t ON t.topic_id = r.topic_id"
                    f" WHERE {clause} AND s.content_class = ? AND {where}"
-                   " ORDER BY t.sort_order, r.sort_order LIMIT ?")
+                   " ORDER BY t.sort_order, r.sort_order, r.record_id LIMIT ?")
             args = (*likes, self.gate.content_class, *params, limit)
         try:
             rows = self._conn.execute(sql, args).fetchall()
@@ -186,8 +190,58 @@ class ContentRepository:
             " ORDER BY p.pathway_id, p.version", params).fetchall()
         return [(r["pathway_id"], r["version"], r["title"]) for r in rows]
 
-    def get_pathway(self, pathway_id: str, version: str) -> Pathway:
-        where, params = self._record_filter("p")
+    def _active_release_id(self) -> Optional[str]:
+        if not self.gate.is_synthetic:
+            return self.gate.clinical_release_id
+        rows = self._conn.execute(
+            "SELECT release_id FROM content_releases WHERE content_class = ? AND status <> 'withdrawn'"
+            " ORDER BY created_at DESC, release_id DESC", ("synthetic",)).fetchall()
+        return rows[0]["release_id"] if rows else None
+
+    def pathway_status(self, pathway_id: str, version: str) -> PathwayStatus:
+        """Rules (docs/CLINICAL_CONTENT_GOVERNANCE.md §5a):
+        * missing    - no such version in the active content class;
+        * withdrawn  - the version is withdrawn (whatever release it is in);
+        * superseded - the version is not part of the active release; the
+                       current version is the one in the active release, if any;
+        * active     - not withdrawn and part of the active release."""
+        if not isinstance(pathway_id, str) or not isinstance(version, str):
+            return PathwayStatus(CONTENT_MISSING, None, "Unknown pathway.")
+        row = self._conn.execute(
+            "SELECT release_id, is_withdrawn, content_class FROM assessment_pathways"
+            " WHERE pathway_id = ? AND version = ? AND content_class = ?",
+            (pathway_id, version, self.gate.content_class)).fetchone()
+        if row is None:
+            return PathwayStatus(CONTENT_MISSING, None, "This assessment pathway is not available.")
+        active_release = self._active_release_id()
+        current = self._conn.execute(
+            "SELECT version FROM assessment_pathways WHERE pathway_id = ? AND content_class = ?"
+            " AND release_id = ? AND is_withdrawn = 0 AND version <> ?",
+            (pathway_id, self.gate.content_class, active_release, version)).fetchone()
+        current_version = current["version"] if current else None
+        if row["is_withdrawn"]:
+            return PathwayStatus(CONTENT_WITHDRAWN, current_version,
+                                 "This pathway version has been withdrawn. Do not continue it."
+                                 + (" Restart on the current version." if current_version else
+                                    " Use the reference content and seek qualified help."))
+        if row["release_id"] != active_release:
+            return PathwayStatus(CONTENT_SUPERSEDED, current_version,
+                                 "This pathway version has been replaced by a newer release."
+                                 + (" Restart on the current version." if current_version else ""))
+        return PathwayStatus(CONTENT_ACTIVE)
+
+    def get_pathway(self, pathway_id: str, version: str, include_inactive: bool = False) -> Pathway:
+        """Load and validate a pathway in the active content class. By default
+        only non-withdrawn rows are returned; ``include_inactive`` lets the
+        engine validate and safely display sessions on withdrawn or superseded
+        versions (progression is still blocked via ``pathway_status``)."""
+        if not isinstance(pathway_id, str) or not isinstance(version, str):
+            raise PathwayUnavailableError("That assessment pathway is not available.")
+        if include_inactive:
+            where, params = "p.content_class = ? AND p.is_synthetic = ?", (
+                self.gate.content_class, 1 if self.gate.is_synthetic else 0)
+        else:
+            where, params = self._record_filter("p")
         row = self._conn.execute(
             f"SELECT p.definition_json, p.content_class FROM assessment_pathways p"
             f" WHERE p.pathway_id = ? AND p.version = ? AND {where}", (pathway_id, version, *params)).fetchone()
@@ -202,3 +256,6 @@ class ContentRepository:
         if pathway.content_class != self.gate.content_class:
             raise ContentGateError("Pathway content class does not match the active gate.")
         return pathway
+
+    def load_pathway_for_engine(self, pathway_id: str, version: str) -> Pathway:
+        return self.get_pathway(pathway_id, version, include_inactive=True)

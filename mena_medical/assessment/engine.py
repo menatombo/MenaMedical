@@ -1,11 +1,21 @@
 """Deterministic assessment state machine.
 
-* The engine consumes typed answers and returns the current node, escalation
-  status and reasons, missing information and allowed next actions.
-* Escalations take precedence over ordinary transitions and are sticky: later
-  answers, reassessment and corrections never clear them. Only
-  ``clear_escalation`` (explicit, reasoned, attributed and recorded in the
-  audit log) can, and it refuses while the triggering condition still holds.
+* Predicates are three-valued (see ``definition.Truth``). A transition is
+  taken only when its predicate is definitely TRUE; an UNKNOWN predicate is
+  skipped (recorded as missing information) and evaluation falls through to
+  lower-priority branches and ultimately the mandatory default branch.
+* Escalations take precedence over ordinary transitions and are sticky. An
+  escalation whose predicate is UNKNOWN triggers only if its definition says
+  ``on_unknown: "escalate"`` (a clinical-review decision); with ``"flag"`` it
+  is reported as an unresolved check.
+* Later answers, reassessment and corrections never clear escalations; only
+  ``clear_escalation`` (reasoned, attributed, audited) can, and it refuses
+  while the condition still holds or is unresolved.
+* Pathway versions are re-checked on every operation. A withdrawn or
+  superseded version blocks progression; the session keeps its escalation
+  flags and must be restarted on the current release (see
+  docs/CLINICAL_CONTENT_GOVERNANCE.md §5a).
+* Restored states are fully validated (``restore``) before use.
 * A completed assessment is never reported as "safe" or "all clear".
 * No language model participates in any transition.
 """
@@ -13,22 +23,126 @@
 from __future__ import annotations
 
 import copy
+import re
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from ..errors import (InvalidAnswerError, InvalidTransitionError, PathwayDefinitionError,
-                      PathwayUnavailableError, TerminalStateError)
-from .definition import UNKNOWN, Node, Pathway
+from ..errors import (InvalidAnswerError, InvalidTransitionError, PathwayDefinitionError, PathwayNotCurrentError,
+                      PathwayUnavailableError, StateValidationError, TerminalStateError)
+from .definition import UNKNOWN, Escalation, Node, Pathway, Truth
 
 STATUS_IN_PROGRESS = "in_progress"
 STATUS_COMPLETE = "complete"
 STATE_FORMAT = 1
 
+CONTENT_ACTIVE = "active"
+CONTENT_WITHDRAWN = "withdrawn"
+CONTENT_SUPERSEDED = "superseded"
+CONTENT_MISSING = "missing"
+
+MAX_AUDIT_EVENTS = 10000
+MAX_TEXT = 2000
+_SESSION_ID = re.compile(r"^[0-9a-f]{32}$")
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+@dataclass(frozen=True)
+class PathwayStatus:
+    state: str
+    current_version: Optional[str] = None
+    notice: str = ""
+
+    @property
+    def is_active(self) -> bool:
+        return self.state == CONTENT_ACTIVE
+
+
+ALWAYS_ACTIVE = PathwayStatus(CONTENT_ACTIVE)
+
+
+# ---------------------------------------------------------------------------
+# State
+# ---------------------------------------------------------------------------
+_STATE_KEYS = {"state_format", "pathway_id", "version", "session_id", "current_node", "status", "answers", "path",
+               "active_escalations", "cleared_escalations", "audit"}
+_ANSWER_VALUE = (str, bool, int)
+_EVENT_KEYS = {
+    "start": set(),
+    "answer": {"question_id", "answer"},
+    "transition_unresolved": {"from_node", "priority", "questions"},
+    "escalation_triggered": {"escalation_id", "reason", "basis"},
+    "reassess": {"changes", "previous"},
+    "correct": {"changes", "previous", "reason", "actor"},
+    "escalation_cleared": {"escalation_id", "reason", "actor"},
+    "reset_from": {"previous_session", "previous_active_escalations", "previous_answer_count"},
+    "restarted_from": {"previous_session", "previous_version", "previous_active_escalations",
+                       "previous_escalation_reasons", "content_state"},
+}
+
+
+def _bad(msg: str) -> StateValidationError:
+    return StateValidationError(f"Saved assessment state rejected: {msg}")
+
+
+def _check_str(v: Any, name: str, allow_empty: bool = False) -> str:
+    if not isinstance(v, str) or (not allow_empty and not v) or len(v) > MAX_TEXT:
+        raise _bad(f"'{name}' must be a non-empty string.")
+    return v
+
+
+def _check_str_list(v: Any, name: str, unique: bool = False) -> List[str]:
+    if not isinstance(v, list) or not all(isinstance(x, str) and x for x in v):
+        raise _bad(f"'{name}' must be a list of strings.")
+    if unique and len(set(v)) != len(v):
+        raise _bad(f"'{name}' contains duplicates.")
+    return list(v)
+
+
+def _check_answer_value(v: Any, name: str) -> None:
+    if not isinstance(v, _ANSWER_VALUE) or isinstance(v, float):
+        raise _bad(f"'{name}' has an unsupported answer type.")
+
+
+def _check_event(i: int, ev: Any) -> Dict[str, Any]:
+    if not isinstance(ev, dict):
+        raise _bad(f"audit[{i}] must be an object.")
+    action = ev.get("action")
+    if not isinstance(action, str) or action not in _EVENT_KEYS:
+        raise _bad(f"audit[{i}] has an unknown action.")
+    expected = {"seq", "at", "action"} | _EVENT_KEYS[action]
+    if set(ev) != expected:
+        raise _bad(f"audit[{i}] ({action}) has missing or unexpected fields.")
+    if type(ev["seq"]) is not int or ev["seq"] != i + 1:
+        raise _bad(f"audit[{i}] sequence number is wrong.")
+    _check_str(ev["at"], f"audit[{i}].at")
+    for key in ("question_id", "escalation_id", "reason", "actor", "previous_session", "previous_version",
+                "from_node", "content_state"):
+        if key in ev:
+            _check_str(ev[key], f"audit[{i}].{key}")
+    if "basis" in ev and ev["basis"] not in ("true", "unknown"):
+        raise _bad(f"audit[{i}].basis is invalid.")
+    if "priority" in ev and type(ev["priority"]) is not int:
+        raise _bad(f"audit[{i}].priority must be an integer.")
+    if "previous_answer_count" in ev and type(ev["previous_answer_count"]) is not int:
+        raise _bad(f"audit[{i}].previous_answer_count must be an integer.")
+    for key in ("questions", "previous_active_escalations", "previous_escalation_reasons"):
+        if key in ev:
+            _check_str_list(ev[key], f"audit[{i}].{key}")
+    if "answer" in ev:
+        _check_answer_value(ev["answer"], f"audit[{i}].answer")
+    for key in ("changes", "previous"):
+        if key in ev:
+            if not isinstance(ev[key], dict) or not all(isinstance(k, str) for k in ev[key]):
+                raise _bad(f"audit[{i}].{key} must be an object.")
+            for k, v in ev[key].items():
+                if v is not None:  # "previous" may record a question that had no answer
+                    _check_answer_value(v, f"audit[{i}].{key}.{k}")
+    return ev
 
 
 @dataclass
@@ -49,19 +163,46 @@ class AssessmentState:
         return bool(self.active_escalations)
 
     def to_dict(self) -> Dict[str, Any]:
-        d = asdict(self)
+        d = copy.deepcopy(asdict(self))
         d["state_format"] = STATE_FORMAT
         return d
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> "AssessmentState":
-        if not isinstance(data, Mapping) or data.get("state_format") != STATE_FORMAT:
-            raise InvalidTransitionError("Saved assessment state has an unsupported format.")
-        fields = {k: copy.deepcopy(v) for k, v in data.items() if k != "state_format"}
-        try:
-            return cls(**fields)
-        except TypeError as exc:
-            raise InvalidTransitionError("Saved assessment state is malformed.") from exc
+    def from_dict(cls, data: Any) -> "AssessmentState":
+        """Structural validation only (exact keys and types of every field and
+        event). Use ``AssessmentEngine.restore`` to also validate the state
+        against its pathway before trusting it."""
+        if not isinstance(data, Mapping):
+            raise _bad("not an object.")
+        keys = set(data)
+        if keys != _STATE_KEYS:
+            raise _bad(f"unexpected or missing fields {sorted(map(str, keys ^ _STATE_KEYS))}.")
+        if type(data["state_format"]) is not int or data["state_format"] != STATE_FORMAT:
+            raise _bad("unsupported format version.")
+        pathway_id = _check_str(data["pathway_id"], "pathway_id")
+        version = _check_str(data["version"], "version")
+        session_id = data["session_id"]
+        if not isinstance(session_id, str) or not _SESSION_ID.match(session_id):
+            raise _bad("session_id is malformed.")
+        current = _check_str(data["current_node"], "current_node")
+        status = data["status"]
+        if status not in (STATUS_IN_PROGRESS, STATUS_COMPLETE) or not isinstance(status, str):
+            raise _bad("status is invalid.")
+        answers = data["answers"]
+        if not isinstance(answers, dict) or not all(isinstance(k, str) and k for k in answers):
+            raise _bad("answers must be an object keyed by question id.")
+        for k, v in answers.items():
+            _check_answer_value(v, f"answers.{k}")
+        path = _check_str_list(data["path"], "path", unique=True)
+        active = _check_str_list(data["active_escalations"], "active_escalations", unique=True)
+        cleared = _check_str_list(data["cleared_escalations"], "cleared_escalations")
+        audit = data["audit"]
+        if not isinstance(audit, list) or not audit or len(audit) > MAX_AUDIT_EVENTS:
+            raise _bad("audit must be a non-empty list.")
+        events = [copy.deepcopy(_check_event(i, ev)) for i, ev in enumerate(audit)]
+        if events[0]["action"] != "start":
+            raise _bad("audit must begin with 'start'.")
+        return cls(pathway_id, version, session_id, current, status, dict(answers), path, active, cleared, events)
 
 
 @dataclass(frozen=True)
@@ -79,23 +220,72 @@ class Evaluation:
     escalation_reasons: Tuple[str, ...]
     at_critical_node: bool
     missing_information: Tuple[str, ...]
+    unresolved_escalation_checks: Tuple[str, ...]
     allowed_actions: Tuple[str, ...]
     protocol_ids: Tuple[str, ...]
     is_synthetic: bool
     limitation_notice: Optional[str]
+    content_status: str = CONTENT_ACTIVE
+    content_notice: Optional[str] = None
+    prior_session_escalations: Tuple[str, ...] = ()
 
 
+# ---------------------------------------------------------------------------
+# Engine
+# ---------------------------------------------------------------------------
 class AssessmentEngine:
-    """Interprets validated ``Pathway`` objects. ``pathway_loader(pathway_id, version)``
-    must return a validated Pathway or raise PathwayUnavailableError /
-    PathwayDefinitionError (e.g. ``ContentRepository.get_pathway``)."""
+    """Interprets validated ``Pathway`` objects.
 
-    def __init__(self, pathway_loader: Callable[[str, str], Pathway]):
+    ``pathway_loader(pathway_id, version)`` returns a validated Pathway
+    (including withdrawn/superseded versions, so old sessions can be validated
+    and shown safely) or raises PathwayUnavailableError/PathwayDefinitionError.
+    ``status_provider(pathway_id, version)`` returns a ``PathwayStatus``; it is
+    consulted on every operation, so withdrawal is never hidden by the cache.
+    Without a status provider every pathway is treated as active (tests only;
+    ``AppServices`` always supplies ``ContentRepository.pathway_status``)."""
+
+    def __init__(self, pathway_loader: Callable[[str, str], Pathway],
+                 status_provider: Optional[Callable[[str, str], PathwayStatus]] = None):
         self._load = pathway_loader
+        self._status = status_provider
         self._cache: Dict[Tuple[str, str], Pathway] = {}
 
-    # -- helpers -------------------------------------------------------------
+    # -- cache and content status ----------------------------------------------
+    def invalidate(self, pathway_id: Optional[str] = None, version: Optional[str] = None) -> int:
+        """Drop cached definitions (all, one pathway, or one version). Call after
+        any content release change, withdrawal or re-import. Returns the number
+        of entries removed."""
+        keys = [k for k in self._cache
+                if (pathway_id is None or k[0] == pathway_id) and (version is None or k[1] == version)]
+        for k in keys:
+            del self._cache[k]
+        return len(keys)
+
+    def cached_keys(self) -> Tuple[Tuple[str, str], ...]:
+        return tuple(self._cache)
+
+    def content_status(self, pathway_id: str, version: str) -> PathwayStatus:
+        if self._status is None:
+            return ALWAYS_ACTIVE
+        try:
+            st = self._status(pathway_id, version)
+        except Exception:  # an unknown status must never be treated as active
+            return PathwayStatus(CONTENT_MISSING, None, "Content status could not be verified.")
+        if not isinstance(st, PathwayStatus):
+            return PathwayStatus(CONTENT_MISSING, None, "Content status could not be verified.")
+        if not st.is_active:
+            self.invalidate(pathway_id, version)
+        return st
+
+    def _require_current(self, pathway_id: str, version: str) -> None:
+        st = self.content_status(pathway_id, version)
+        if not st.is_active:
+            raise PathwayNotCurrentError(
+                st.notice or "This pathway version is no longer current. Start again on the current release.", st)
+
     def pathway(self, pathway_id: str, version: str) -> Pathway:
+        if not isinstance(pathway_id, str) or not isinstance(version, str):
+            raise PathwayUnavailableError("The assessment pathway could not be loaded.")
         key = (pathway_id, version)
         if key not in self._cache:
             try:
@@ -104,11 +294,12 @@ class AssessmentEngine:
                 raise
             except Exception as exc:  # loader failures must not crash callers
                 raise PathwayUnavailableError("The assessment pathway could not be loaded.") from exc
-            if not isinstance(p, Pathway):
+            if not isinstance(p, Pathway) or (p.pathway_id, p.version) != key:
                 raise PathwayUnavailableError("The assessment pathway could not be loaded.")
             self._cache[key] = p
         return self._cache[key]
 
+    # -- helpers ---------------------------------------------------------------
     @staticmethod
     def _audit(state: AssessmentState, action: str, **details: Any) -> None:
         state.audit.append({"seq": len(state.audit) + 1, "at": _now(), "action": action, **details})
@@ -120,7 +311,7 @@ class AssessmentEngine:
         if answer is None:
             hint = " Choose 'unknown' if it is not known." if node.allow_unknown else ""
             raise InvalidAnswerError("An answer is required." + hint)
-        if answer == UNKNOWN and isinstance(answer, str):
+        if isinstance(answer, str) and answer == UNKNOWN:
             if not node.allow_unknown:
                 raise InvalidAnswerError("'unknown' is not an accepted answer for this question.")
             return UNKNOWN
@@ -138,17 +329,41 @@ class AssessmentEngine:
         return answer
 
     @staticmethod
-    def _next_node(pathway: Pathway, node_id: str, answers: Mapping[str, Any]) -> str:
+    def _next_node(pathway: Pathway, node_id: str, answers: Mapping[str, Any]):
+        """Return (next_node, unresolved) where unresolved lists the higher-priority
+        transitions skipped because their predicate was UNKNOWN."""
+        unresolved = []
         for t in pathway.transitions_from(node_id):
-            if t.when.evaluate(answers):
-                return t.to_node
-        # Unreachable for validated pathways (every question has a default).
+            result = t.when.evaluate3(answers)
+            if result is Truth.TRUE:
+                return t.to_node, unresolved
+            if result is Truth.UNKNOWN:
+                unresolved.append(t)
+        # Unreachable for validated pathways (every question has a TRUE default).
         raise PathwayDefinitionError("No transition matched; the pathway definition is incomplete.")
 
     @staticmethod
-    def _newly_triggered(pathway: Pathway, state: AssessmentState, answers: Mapping[str, Any]):
-        return [e for e in pathway.escalations_by_priority()
-                if e.escalation_id not in state.active_escalations and e.when.evaluate(answers)]
+    def _triggers(e: Escalation, answers: Mapping[str, Any]) -> Optional[str]:
+        result = e.when.evaluate3(answers)
+        if result is Truth.TRUE:
+            return "true"
+        if result is Truth.UNKNOWN and e.on_unknown == "escalate":
+            return "unknown"
+        return None
+
+    def _newly_triggered(self, pathway: Pathway, state: AssessmentState, answers: Mapping[str, Any]):
+        out = []
+        for e in pathway.escalations_by_priority():
+            if e.escalation_id in state.active_escalations:
+                continue
+            basis = self._triggers(e, answers)
+            # An on_unknown="escalate" rule fires on UNKNOWN only once one of its
+            # questions has actually been reached (answered, possibly "unknown").
+            if basis == "unknown" and not any(q in answers for q in e.when.questions()):
+                continue
+            if basis:
+                out.append((e, basis))
+        return out
 
     def _replay(self, pathway: Pathway, answers: Mapping[str, Any]) -> Tuple[str, List[str]]:
         node_id, path = pathway.start, []
@@ -157,7 +372,7 @@ class AssessmentEngine:
             if node.is_terminal or node_id not in answers:
                 return node_id, path
             path.append(node_id)
-            node_id = self._next_node(pathway, node_id, answers)
+            node_id, _ = self._next_node(pathway, node_id, answers)
         raise PathwayDefinitionError("Pathway replay did not terminate.")
 
     @staticmethod
@@ -168,15 +383,30 @@ class AssessmentEngine:
         newly = self._newly_triggered(pathway, state, state.answers)
         if not newly:
             return False
-        for e in newly:
+        for e, basis in newly:
             state.active_escalations.append(e.escalation_id)
-            self._audit(state, "escalation_triggered", escalation_id=e.escalation_id, reason=e.reason)
-        state.current_node = newly[0].target  # highest priority wins
+            self._audit(state, "escalation_triggered", escalation_id=e.escalation_id, reason=e.reason, basis=basis)
+        state.current_node = newly[0][0].target  # highest priority wins
         state.status = self._status_for(pathway, state.current_node)
         return True
 
-    # -- public API ----------------------------------------------------------
+    def _advance(self, pathway: Pathway, state: AssessmentState, from_node: str) -> None:
+        nxt, unresolved = self._next_node(pathway, from_node, state.answers)
+        for t in unresolved:
+            self._audit(state, "transition_unresolved", from_node=from_node, priority=t.priority,
+                        questions=list(t.when.questions()))
+        state.current_node = nxt
+        state.status = self._status_for(pathway, nxt)
+
+    @staticmethod
+    def _check_qid(question_id: Any) -> str:
+        if not isinstance(question_id, str) or not question_id:
+            raise InvalidTransitionError("Unknown question.")
+        return question_id
+
+    # -- public API ------------------------------------------------------------
     def start(self, workflow_id: str, content_version: str) -> AssessmentState:
+        self._require_current(workflow_id, content_version)
         pathway = self.pathway(workflow_id, content_version)
         state = AssessmentState(pathway.pathway_id, pathway.version, uuid.uuid4().hex, pathway.start)
         state.status = self._status_for(pathway, pathway.start)
@@ -184,7 +414,9 @@ class AssessmentEngine:
         return state
 
     def submit(self, state: AssessmentState, question_id: str, answer: Any) -> AssessmentState:
+        self._require_current(state.pathway_id, state.version)
         pathway = self.pathway(state.pathway_id, state.version)
+        question_id = self._check_qid(question_id)
         if state.status == STATUS_COMPLETE:
             raise TerminalStateError("The assessment has reached an end point. Reset or reassess instead.")
         if question_id != state.current_node:
@@ -198,18 +430,18 @@ class AssessmentEngine:
         new.path.append(question_id)
         self._audit(new, "answer", question_id=question_id, answer=value)
         if not self._apply_escalations(pathway, new):
-            new.current_node = self._next_node(pathway, question_id, new.answers)
-            new.status = self._status_for(pathway, new.current_node)
+            self._advance(pathway, new, question_id)
         return new
 
     def _change_answers(self, state: AssessmentState, changes: Mapping[str, Any], action: str,
                         **details: Any) -> AssessmentState:
+        self._require_current(state.pathway_id, state.version)
         pathway = self.pathway(state.pathway_id, state.version)
         if not isinstance(changes, Mapping) or not changes:
             raise InvalidAnswerError("No observations were provided.")
         validated = {}
         for qid, ans in changes.items():
-            node = pathway.nodes.get(qid)
+            node = pathway.nodes.get(qid) if isinstance(qid, str) else None
             if node is None or node.is_terminal:
                 raise InvalidAnswerError("An observation refers to an unknown question.")
             validated[qid] = self.validate_answer(node, ans)
@@ -220,8 +452,7 @@ class AssessmentEngine:
         if self._apply_escalations(pathway, new):
             return new
         if new.escalated:
-            # Sticky: never navigate out of an escalated position implicitly.
-            return new
+            return new  # sticky: never navigate out of an escalated position implicitly
         new.current_node, new.path = self._replay(pathway, new.answers)
         new.status = self._status_for(pathway, new.current_node)
         return new
@@ -234,6 +465,7 @@ class AssessmentEngine:
     def correct(self, state: AssessmentState, question_id: str, answer: Any, reason: str,
                 actor: str) -> AssessmentState:
         """Audited correction of an earlier answer (it was recorded wrongly)."""
+        question_id = self._check_qid(question_id)
         if not isinstance(reason, str) or not reason.strip() or not isinstance(actor, str) or not actor.strip():
             raise InvalidTransitionError("A correction needs a reason and who made it.")
         if question_id not in state.answers:
@@ -243,16 +475,17 @@ class AssessmentEngine:
     def clear_escalation(self, state: AssessmentState, escalation_id: str, reason: str,
                          actor: str) -> AssessmentState:
         """Explicit, audited removal of one escalation flag. Refused while the
-        escalation's condition still holds for the recorded answers."""
+        escalation's condition is TRUE or UNKNOWN for the recorded answers."""
+        self._require_current(state.pathway_id, state.version)
         pathway = self.pathway(state.pathway_id, state.version)
         if not isinstance(reason, str) or not reason.strip() or not isinstance(actor, str) or not actor.strip():
             raise InvalidTransitionError("Clearing an escalation needs a reason and who made it.")
-        if escalation_id not in state.active_escalations:
+        if not isinstance(escalation_id, str) or escalation_id not in state.active_escalations:
             raise InvalidTransitionError("That escalation is not active.")
         esc = next(e for e in pathway.escalations if e.escalation_id == escalation_id)
-        if esc.when.evaluate(state.answers):
+        if esc.when.evaluate3(state.answers) is not Truth.FALSE:
             raise InvalidTransitionError(
-                "The escalation condition is still present. Correct the recorded answer first.")
+                "The escalation condition is still present or unresolved. Correct the recorded answer first.")
         new = copy.deepcopy(state)
         new.active_escalations.remove(escalation_id)
         new.cleared_escalations.append(escalation_id)
@@ -263,34 +496,149 @@ class AssessmentEngine:
         return new
 
     def reset(self, state: AssessmentState) -> AssessmentState:
-        """Start a fresh session for the same pathway. The new session's audit
-        log records what the previous session held, including escalations."""
+        """Start a fresh session for the same pathway version (must be current)."""
         new = self.start(state.pathway_id, state.version)
         self._audit(new, "reset_from", previous_session=state.session_id,
                     previous_active_escalations=list(state.active_escalations),
                     previous_answer_count=len(state.answers))
         return new
 
+    def restart_on_current(self, state: AssessmentState) -> AssessmentState:
+        """For a session whose version was superseded: start a new session on the
+        current version, carrying the previous escalations as an audited notice."""
+        st = self.content_status(state.pathway_id, state.version)
+        if st.is_active:
+            raise InvalidTransitionError("This session's pathway is still current; use reset instead.")
+        if st.state != CONTENT_SUPERSEDED or not st.current_version:
+            raise PathwayNotCurrentError(
+                "This pathway was withdrawn and has no current replacement. Use the reference content "
+                "and seek qualified help.", st)
+        old = self.pathway(state.pathway_id, state.version)
+        reasons = [e.reason for e in old.escalations if e.escalation_id in state.active_escalations]
+        new = self.start(state.pathway_id, st.current_version)
+        self._audit(new, "restarted_from", previous_session=state.session_id, previous_version=state.version,
+                    previous_active_escalations=list(state.active_escalations),
+                    previous_escalation_reasons=reasons, content_state=st.state)
+        return new
+
+    # -- restore ---------------------------------------------------------------
+    def restore(self, data: Any) -> AssessmentState:
+        """Fully validate a serialised state against its pathway. Raises
+        StateValidationError; never returns a partially trusted state. The
+        pathway's withdrawal status is not checked here (it is checked on the
+        next submit/evaluate), so sessions on withdrawn content can still be
+        restored, shown with a notice and restarted."""
+        state = AssessmentState.from_dict(data)
+        try:
+            pathway = self.pathway(state.pathway_id, state.version)
+        except (PathwayUnavailableError, PathwayDefinitionError) as exc:
+            raise _bad("its pathway version is not available.") from exc
+        nodes = pathway.nodes
+        if state.current_node not in nodes:
+            raise _bad("current_node is not part of the pathway.")
+        if state.status != self._status_for(pathway, state.current_node):
+            raise _bad("status does not match the current node.")
+        for qid, value in state.answers.items():
+            node = nodes.get(qid)
+            if node is None or node.is_terminal:
+                raise _bad(f"answer for unknown question '{qid}'.")
+            try:
+                if self.validate_answer(node, value) != value or type(value) is float:
+                    raise _bad(f"answer for '{qid}' is invalid.")
+            except InvalidAnswerError as exc:
+                raise _bad(f"answer for '{qid}' is invalid.") from exc
+        for qid in state.path:
+            if qid not in nodes or nodes[qid].is_terminal or qid not in state.answers:
+                raise _bad("path contains an unknown or unanswered step.")
+        esc_ids = {e.escalation_id for e in pathway.escalations}
+        if not set(state.active_escalations) <= esc_ids or not set(state.cleared_escalations) <= esc_ids:
+            raise _bad("refers to an unknown escalation.")
+        # Escalation flags must agree with the audit log.
+        active: List[str] = []
+        cleared: List[str] = []
+        for ev in state.audit:
+            if ev["action"] == "escalation_triggered":
+                if ev["escalation_id"] not in esc_ids or ev["escalation_id"] in active:
+                    raise _bad("audit log escalation events are inconsistent.")
+                active.append(ev["escalation_id"])
+            elif ev["action"] == "escalation_cleared":
+                if ev["escalation_id"] not in active:
+                    raise _bad("audit log clears an escalation that was not active.")
+                active.remove(ev["escalation_id"])
+                cleared.append(ev["escalation_id"])
+            elif ev["action"] == "answer":
+                q = nodes.get(ev["question_id"])
+                if q is None or q.is_terminal:
+                    raise _bad("audit log answers an unknown question.")
+            elif ev["action"] == "start" and ev["seq"] != 1:
+                raise _bad("audit log contains a second 'start'.")
+        if active != state.active_escalations or cleared != state.cleared_escalations:
+            raise _bad("escalation flags do not match the audit log.")
+        # Recorded answers must equal the answers reconstructed from the log.
+        logged: Dict[str, Any] = {}
+        for ev in state.audit:
+            if ev["action"] == "answer":
+                logged[ev["question_id"]] = ev["answer"]
+            elif ev["action"] in ("reassess", "correct"):
+                logged.update(ev["changes"])
+        if logged.keys() != state.answers.keys() or any(
+                type(logged[k]) is not type(v) or logged[k] != v for k, v in state.answers.items()):
+            raise _bad("answers do not match the audit log.")
+        if state.escalated:
+            if not nodes[state.current_node].critical:
+                raise _bad("an escalated session must be at a critical step.")
+        else:
+            if self._newly_triggered(pathway, state, state.answers):
+                raise _bad("an escalation condition holds but no escalation is recorded.")
+            if (state.current_node, state.path) != self._replay(pathway, state.answers):
+                raise _bad("current step and path are inconsistent with the recorded answers.")
+        return state
+
+    # -- evaluation ------------------------------------------------------------
     def evaluate(self, state: AssessmentState) -> Evaluation:
         pathway = self.pathway(state.pathway_id, state.version)
-        node = pathway.nodes.get(state.current_node)
+        node = pathway.nodes.get(state.current_node) if isinstance(state.current_node, str) else None
         if node is None:
             raise InvalidTransitionError("The assessment state refers to an unknown step.")
+        st = self.content_status(state.pathway_id, state.version)
+        reasons = tuple(e.reason for e in pathway.escalations if e.escalation_id in state.active_escalations)
+        prior = []
+        for ev in state.audit:
+            if ev["action"] in ("reset_from", "restarted_from"):
+                prior.extend(ev["previous_active_escalations"])
+        if not st.is_active:
+            # Blocked: preserve escalation flags/reasons, show no superseded step content.
+            actions = ("restart_on_current_release",) if (st.state == CONTENT_SUPERSEDED and st.current_version) \
+                else ("end_session",)
+            notice = st.notice or "This pathway version is no longer current."
+            return Evaluation(
+                pathway.pathway_id, pathway.version, node.node_id, node.node_type, notice, None, (), False,
+                state.status, state.escalated, reasons, node.critical, (), (), actions, (), pathway.is_synthetic,
+                "Progression is blocked because this content is no longer current.", st.state, notice,
+                tuple(prior))
         missing = [q for q in state.path if state.answers.get(q) == UNKNOWN]
+        for ev in state.audit:
+            if ev["action"] == "transition_unresolved":
+                missing.extend(q for q in ev["questions"] if q not in state.answers or state.answers[q] == UNKNOWN)
         if not node.is_terminal and state.current_node not in state.answers:
             missing.append(state.current_node)
+        unresolved = tuple(
+            e.escalation_id for e in pathway.escalations
+            if e.escalation_id not in state.active_escalations
+            and e.when.evaluate3(state.answers) is Truth.UNKNOWN
+            and any(state.answers.get(q) == UNKNOWN for q in e.when.questions()))
         if node.is_terminal:
             actions = ["reassess", "correct", "reset"]
         else:
             actions = ["answer", "reassess", "reset"] + (["correct"] if state.answers else [])
         if state.escalated:
             actions.append("clear_escalation")
-        reasons = tuple(e.reason for e in pathway.escalations if e.escalation_id in state.active_escalations)
         notice = None
         if node.is_terminal:
             notice = ("End of this pathway. This is not a confirmation that everything is fine."
-                      + (" Some answers were unknown." if missing else ""))
+                      + (" Some answers were unknown." if missing or unresolved else ""))
         return Evaluation(
             pathway.pathway_id, pathway.version, node.node_id, node.node_type, node.prompt, node.answer_type,
             tuple((o.value, o.label) for o in node.options), node.allow_unknown, state.status, state.escalated,
-            reasons, node.critical, tuple(missing), tuple(actions), node.protocol_ids, pathway.is_synthetic, notice)
+            reasons, node.critical, tuple(dict.fromkeys(missing)), unresolved, tuple(actions), node.protocol_ids,
+            pathway.is_synthetic, notice, CONTENT_ACTIVE, None, tuple(prior))

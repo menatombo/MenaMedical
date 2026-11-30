@@ -123,7 +123,8 @@ class SearchTests(unittest.TestCase):
     def test_tokenizer_and_escaping(self):
         self.assertEqual(tokenize('Amber "lantern" amber'), ["amber", "lantern"])
         self.assertEqual(fts_match_expression(["a", "b"]), '"a"* AND "b"*')
-        self.assertEqual(like_patterns(["50%_x"]), ["%50\\%\\_x%"])
+        self.assertEqual(like_patterns(["50%_x"]), ["% 50\\%\\_x%"])
+        self.assertEqual(tokenize("snake_case-word"), ["snake", "case", "word"])
         self.assertEqual(tokenize(None), [])
         self.assertLessEqual(len(tokenize(" ".join(f"w{i}" for i in range(50)))), 8)
 

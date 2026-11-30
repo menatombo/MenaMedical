@@ -107,12 +107,23 @@ class QuestionFlowTests(unittest.TestCase):
         self.assertEqual(ev.current_node, "t_unsure")
         self.assertEqual(ev.missing_information, ("q_soil",))
         self.assertIn("unknown", ev.limitation_notice)
-        # Unknown never satisfies an equality/inequality predicate.
+        # esc_purple is on_unknown="escalate": an unknown answer to its question
+        # escalates (conservative), with the basis recorded.
         s2 = self.e.submit(self.e.start(*PLANT), "q_soil", "dry")
         s2 = self.e.submit(s2, "q_glowing", UNKNOWN)
-        self.assertEqual(s2.current_node, "t_water")
-        self.assertFalse(s2.escalated)
+        self.assertEqual(s2.current_node, "c_purple")
+        self.assertTrue(s2.escalated)
+        self.assertEqual(s2.audit[-1]["basis"], "unknown")
         self.assertEqual(self.e.evaluate(s2).missing_information, ("q_glowing",))
+        # esc_glitter is on_unknown="flag": no escalation, but the unresolved
+        # check is reported and the answer is listed as missing information.
+        r = self.e.start(*ROBOT)
+        for q, a in (("q_power", "on"), ("q_beeps", 2), ("q_glitter", UNKNOWN)):
+            r = self.e.submit(r, q, a)
+        self.assertFalse(r.escalated)
+        ev = self.e.evaluate(r)
+        self.assertEqual(ev.unresolved_escalation_checks, ("esc_glitter",))
+        self.assertIn("q_glitter", ev.missing_information)
 
     def test_unknown_rejected_where_not_allowed(self):
         s = self.e.start(*ROBOT)
@@ -140,6 +151,7 @@ class QuestionFlowTests(unittest.TestCase):
         s = self.e.submit(s, "q_power", "on")
         restored = AssessmentState.from_dict(json.loads(json.dumps(s.to_dict())))
         self.assertEqual(restored, s)
+        self.assertEqual(self.e.restore(json.loads(json.dumps(s.to_dict()))), s)
         s2 = self.e.submit(restored, "q_beeps", 4)
         self.assertEqual(s2.current_node, "q_glitter")
         with self.assertRaises(InvalidTransitionError):

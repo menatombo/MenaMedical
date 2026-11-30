@@ -84,11 +84,21 @@ def _nonempty_str(value: Any, where: str) -> str:
     return value
 
 
+def _int(value: Any, where: str) -> int:
+    if type(value) is not int:
+        raise FixtureError(f"{where} must be an integer.")
+    return value
+
+
 def validate_reference_fixtures(data: Dict[str, Any]) -> Dict[str, Any]:
     _check_keys(data, _REF_TOP, _REF_TOP, "Reference fixture file")
     _check_synthetic_header(data, "Reference fixture file")
     _check_keys(data["release"], _RELEASE, _RELEASE, "release")
     _check_keys(data["source"], _SOURCE, ("source_id", "title"), "source")
+    for key in _RELEASE:
+        _nonempty_str(data["release"][key], f"release.{key}")
+    _nonempty_str(data["source"]["source_id"], "source.source_id")
+    _nonempty_str(data["source"]["title"], "source.title")
     categories = data["categories"]
     topics = data["topics"]
     records = data["records"]
@@ -99,13 +109,17 @@ def validate_reference_fixtures(data: Dict[str, Any]) -> Dict[str, Any]:
     for i, c in enumerate(categories):
         _check_keys(c, _CATEGORY, _CATEGORY, f"categories[{i}]")
         cat_ids.add(_nonempty_str(c["category_id"], f"categories[{i}].category_id"))
+        _nonempty_str(c["title"], f"categories[{i}].title")
+        _int(c["sort_order"], f"categories[{i}].sort_order")
     topic_ids = set()
     for i, t in enumerate(topics):
         _check_keys(t, _TOPIC, _TOPIC, f"topics[{i}]")
         tid = _nonempty_str(t["topic_id"], f"topics[{i}].topic_id")
         if tid in topic_ids:
             raise FixtureError(f"Duplicate topic_id {tid}.")
-        if t["category_id"] not in cat_ids:
+        _nonempty_str(t["title"], f"topics[{i}].title")
+        _int(t["sort_order"], f"topics[{i}].sort_order")
+        if not isinstance(t["category_id"], str) or t["category_id"] not in cat_ids:
             raise FixtureError(f"topics[{i}] references unknown category.")
         if not isinstance(t["aliases"], list) or not all(isinstance(a, str) for a in t["aliases"]):
             raise FixtureError(f"topics[{i}].aliases must be a list of strings.")
@@ -118,7 +132,8 @@ def validate_reference_fixtures(data: Dict[str, Any]) -> Dict[str, Any]:
         rid = _nonempty_str(r["record_id"], f"records[{i}].record_id")
         if rid in record_ids:
             raise FixtureError(f"Duplicate record_id {rid}.")
-        if r["topic_id"] not in topic_ids:
+        _int(r["sort_order"], f"records[{i}].sort_order")
+        if not isinstance(r["topic_id"], str) or r["topic_id"] not in topic_ids:
             raise FixtureError(f"records[{i}] references unknown topic.")
         title = _nonempty_str(r["title"], f"records[{i}].title")
         body = _nonempty_str(r["body"], f"records[{i}].body")
@@ -157,6 +172,7 @@ def _delete_synthetic(conn: sqlite3.Connection) -> None:
     synthetic_pathways = "(SELECT pathway_id FROM assessment_pathways WHERE content_class = ?)"
     for table in ("assessment_escalations", "assessment_transitions", "assessment_options", "assessment_nodes"):
         conn.execute(f"DELETE FROM {table} WHERE pathway_id IN {synthetic_pathways}", ("synthetic",))
+    conn.execute(f"DELETE FROM pathway_withdrawals WHERE pathway_id IN {synthetic_pathways}", ("synthetic",))
     conn.execute("DELETE FROM assessment_pathways WHERE content_class = ?", ("synthetic",))
     conn.execute("DELETE FROM sources WHERE content_class = ?", ("synthetic",))
     conn.execute("DELETE FROM content_releases WHERE content_class = ?", ("synthetic",))
@@ -170,7 +186,7 @@ def load_synthetic_fixtures(conn: sqlite3.Connection, reference_file: Path, path
     paths, path_sha = _read(pathway_file)
     validate_reference_fixtures(ref)
     parsed_pathways = validate_pathway_fixtures(paths)
-    if paths["release_id"] != ref["release"]["release_id"]:
+    if not isinstance(paths["release_id"], str) or paths["release_id"] != ref["release"]["release_id"]:
         raise FixtureError("Pathway fixtures must belong to the same synthetic release.")
     digest = hashlib.sha256((ref_sha + path_sha).encode("ascii")).hexdigest()
     row = conn.execute("SELECT value FROM app_metadata WHERE key = ?", ("synthetic_fixture_sha256",)).fetchone()

@@ -189,7 +189,8 @@
             "value": true
           },
           "target": "c_sandbox",
-          "reason": "[SYNTHETIC] Pretend glitter smoke reported (test escalation)."
+          "reason": "[SYNTHETIC] Pretend glitter smoke reported (test escalation).",
+          "on_unknown": "flag"
         },
         {
           "id": "esc_beeps",
@@ -200,7 +201,8 @@
             "value": 15
           },
           "target": "c_end",
-          "reason": "[SYNTHETIC] Fifteen or more pretend beeps (test escalation)."
+          "reason": "[SYNTHETIC] Fifteen or more pretend beeps (test escalation).",
+          "on_unknown": "flag"
         }
       ]
     },
@@ -309,7 +311,8 @@
             "value": true
           },
           "target": "c_purple",
-          "reason": "[SYNTHETIC] Pretend purple glow (test escalation)."
+          "reason": "[SYNTHETIC] Pretend purple glow (test escalation).",
+          "on_unknown": "escalate"
         }
       ]
     }
