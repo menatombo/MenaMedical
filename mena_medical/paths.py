@@ -91,7 +91,8 @@ class AppPaths:
     @property
     def session_database_file(self) -> Path:
         """Optional, opt-in session store; separate from the knowledge database.
-        Created only when session persistence is enabled in config *and* in the UI."""
+        Created only when session persistence is enabled in config *and* consent is
+        given in the startup prompt of the interactive app."""
         return self.data_dir / SESSION_DB_FILENAME
 
     @classmethod

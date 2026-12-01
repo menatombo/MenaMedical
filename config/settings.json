@@ -2,5 +2,8 @@
   "_comment": "Shipped defaults. Local overrides go in config/settings.local.json (gitignored). Missing or invalid values fail closed to synthetic development mode. Clinical content cannot be enabled in this build.",
   "content_channel": "synthetic",
   "font_scale": 1.0,
-  "ai_assistant_enabled": false
+  "ai_assistant_enabled": false,
+  "_session_comment": "Optional session saving is off by default. When enabled here, the interactive app asks for consent at every startup (decline is the default) and headless commands never save. Retention (approved by the technical lead): default 7 days, maximum 30; out-of-range values are rejected and the 7-day default is used.",
+  "session_persistence_enabled": false,
+  "session_retention_days": 7
 }

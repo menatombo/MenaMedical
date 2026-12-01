@@ -68,7 +68,10 @@ flowchart LR
   dismissal) with per-condition clearance policies, structured operator
   identity and reason codes, load-time reference coverage validation, and
   opt-in session persistence (`docs/SESSION_PERSISTENCE.md`) added
-  2026-11-30. Remaining: a protecting codec or full-database encryption
+  2026-11-30. Approved 7-day / 30-day retention, a startup consent prompt
+  (decline by default, per run), mandatory explicit clearance rules, a
+  scrollable keyboard-reachable content area and a broader QA pass
+  (`docs/QA_REPORT.md`) added 2026-11-30. Remaining: a protecting codec or full-database encryption
   (needs approval), user-controlled export, reviewer-defined rules and
   clinically validated clearance policies.
 

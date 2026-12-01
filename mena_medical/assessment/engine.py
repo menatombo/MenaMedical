@@ -520,6 +520,15 @@ class AssessmentEngine:
         self._audit(new, "answer", question_id=question_id, answer=value)
         if not self._apply_escalations(pathway, new):
             self._advance(pathway, new, question_id)
+            if not new.escalated:
+                # Answers recorded earlier for later questions (kept after a
+                # correction or retraction moved the position back) still
+                # apply: the position is always the replay of all answers,
+                # exactly as restore() validates it.
+                node_id, path = self._replay(pathway, new.answers)
+                if (node_id, path) != (new.current_node, new.path):
+                    new.current_node, new.path = node_id, path
+                    new.status = self._status_for(pathway, node_id)
         return new
 
     def _change_answers(self, state: AssessmentState, changes: Mapping[str, Any], action: str,

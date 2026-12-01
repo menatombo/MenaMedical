@@ -209,7 +209,8 @@
         "when",
         "target",
         "reason",
-        "on_unknown"
+        "on_unknown",
+        "clearance"
       ],
       "properties": {
         "id": {
@@ -240,7 +241,7 @@
             "auto_on_correction",
             "not_auto_clearable"
           ],
-          "description": "Per-condition clearance policy. 'auto_on_correction': a correction of an erroneous input (reason code accidental_selection, misunderstood_question or incorrect_information) may clear the escalation once its condition is definitely FALSE, and explicit resolution is allowed when it is FALSE. 'not_auto_clearable': no correction or resolution ever clears it. If omitted: auto_on_correction for synthetic test content only, not_auto_clearable otherwise. Acknowledgment never clears an escalation. Real protocols need clinically validated values."
+          "description": "Per-condition clearance policy. 'auto_on_correction': a correction of an erroneous input (reason code accidental_selection, misunderstood_question or incorrect_information) may clear the escalation once its condition is definitely FALSE, and explicit resolution is allowed when it is FALSE. 'not_auto_clearable': no correction or resolution ever clears it. Required: every condition must declare it explicitly; there is no default and a package with a missing clearance is rejected (fail closed). Real clinical clearance policies need separate clinical validation."
         },
         "dismissal": {
           "enum": [

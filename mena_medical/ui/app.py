@@ -35,7 +35,9 @@ BASE_SIZES = {"body": 12, "small": 10, "tile": 14, "heading": 18, "brand": 24, "
 
 
 class MenaMedicalApp:
-    def __init__(self, root: tk.Tk, services: AppServices):
+    def __init__(self, root: tk.Tk, services: AppServices, request_consent: bool = False):
+        """``request_consent`` is True only for the interactive app (``run_app``);
+        headless paths (smoke test, tests) never prompt and never save."""
         self.root = root
         self.services = services
         self.scale = services.settings.font_scale
@@ -45,6 +47,9 @@ class MenaMedicalApp:
         self.last_results = []
         self._grid_columns = 0
         self.assessment = AssessmentScreen(self)
+        self.consent_dialog = None
+        self.consent_message = ""
+        self.consent_dialog_result: Optional[str] = None
 
         root.title(f"{services.app_name} \u2014 development build {services.app_version}")
         root.minsize(640, 480)
@@ -59,6 +64,8 @@ class MenaMedicalApp:
         self._build_chrome()
         self._bind_keys()
         self.show_home()
+        if request_consent and services.consent_required:
+            self.request_persistence_consent()
 
     # -- setup -------------------------------------------------------------------
     def _apply_scale(self) -> None:
@@ -105,12 +112,57 @@ class MenaMedicalApp:
         avail = self.services.inference.availability()
         self.ai_label = ttk.Label(status, text=f"{avail.label} \u2014 {avail.detail}", style="Small.TLabel")
         self.ai_label.pack(side="top", anchor="w")
+        self.persistence_label = ttk.Label(status, text=self.services.status.session_persistence,
+                                           style="Small.TLabel")
+        self.persistence_label.pack(side="top", anchor="w")
         if self.services.status.warnings:
             ttk.Label(status, text="Notice: " + " ".join(self.services.status.warnings),
                       style="Small.TLabel", wraplength=1000).pack(side="top", anchor="w")
 
-        self.body = ttk.Frame(r, padding=(16, 10))
-        self.body.pack(side="top", fill="both", expand=True)
+        # Scrollable body: content taller than the window (large font scale,
+        # small window, long forms) stays reachable; Tab scrolls the focused
+        # widget into view instead of skipping clipped widgets.
+        container = ttk.Frame(r)
+        container.pack(side="top", fill="both", expand=True)
+        self.body_canvas = tk.Canvas(container, highlightthickness=0, borderwidth=0)
+        self.body_scrollbar = ttk.Scrollbar(container, orient="vertical", command=self.body_canvas.yview)
+        self.body_canvas.configure(yscrollcommand=self.body_scrollbar.set)
+        self.body_scrollbar.pack(side="right", fill="y")
+        self.body_canvas.pack(side="left", fill="both", expand=True)
+        self.body = ttk.Frame(self.body_canvas, padding=(16, 10))
+        self._body_window = self.body_canvas.create_window(0, 0, window=self.body, anchor="nw")
+        self.body.bind("<Configure>", self._on_body_configure)
+        self.body_canvas.bind("<Configure>", self._on_canvas_configure)
+        r.bind_all("<FocusIn>", self._scroll_into_view, add="+")
+        r.bind_all("<MouseWheel>", self._on_mousewheel, add="+")
+
+    def _on_body_configure(self, _event=None) -> None:
+        self.body_canvas.configure(scrollregion=(0, 0, self.body.winfo_reqwidth(), self.body.winfo_reqheight()))
+
+    def _on_canvas_configure(self, event) -> None:
+        self.body_canvas.itemconfigure(self._body_window, width=event.width)  # height follows content
+        self._on_body_configure()
+
+    def _on_mousewheel(self, event) -> None:
+        if getattr(event, "delta", 0):
+            self.body_canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+
+    def _scroll_into_view(self, event) -> None:
+        w = getattr(event, "widget", None)
+        if not isinstance(w, tk.Misc) or not str(w).startswith(str(self.body) + "."):
+            return
+        try:
+            total = max(1, self.body.winfo_height())
+            view_h = self.body_canvas.winfo_height()
+            top = self.body_canvas.canvasy(0)
+            y = w.winfo_rooty() - self.body.winfo_rooty()
+            h = w.winfo_height()
+            if y < top:
+                self.body_canvas.yview_moveto(max(0.0, y - 8) / total)
+            elif y + h > top + view_h:
+                self.body_canvas.yview_moveto(max(0.0, y + h + 8 - view_h) / total)
+        except tk.TclError:
+            pass
 
     def _bind_keys(self) -> None:
         r = self.root
@@ -130,6 +182,26 @@ class MenaMedicalApp:
         # ttk buttons activate with Space by default; also allow Enter.
         r.bind_class("TButton", "<Return>", lambda e: e.widget.invoke())
 
+    # -- startup consent (interactive runs only) ------------------------------------
+    def request_persistence_consent(self):
+        from .consent import ConsentDialog
+        self.consent_dialog = ConsentDialog(self, on_done=self._consent_decided)
+        return self.consent_dialog
+
+    def _consent_decided(self, result: str, message: str) -> None:
+        self.consent_message = message
+        self.persistence_label.configure(text=self.services.status.session_persistence)
+        self.consent_dialog_result = result
+        try:
+            self.root.focus_force()
+        except tk.TclError:
+            pass
+        if self.current_view == "home":
+            self.show_home()
+
+    def refresh_persistence_status(self) -> None:
+        self.persistence_label.configure(text=self.services.status.session_persistence)
+
     # -- assessment --------------------------------------------------------------
     def show_assessments(self) -> None:
         self.assessment.show_picker()
@@ -146,6 +218,7 @@ class MenaMedicalApp:
     def _clear_body(self) -> None:
         for child in self.body.winfo_children():
             child.destroy()
+        self.body_canvas.yview_moveto(0)
         self.tile_buttons = []
         self._grid_columns = 0
 
@@ -184,6 +257,9 @@ class MenaMedicalApp:
         self.assessment_button.pack(side="left")
         ttk.Label(assess_row, text="  fictional robot / houseplant pathways for testing the engine — "
                                    "not a medical assessment", style="Small.TLabel").pack(side="left")
+        if self.consent_message:
+            ttk.Label(self.body, text=self.consent_message, wraplength=1000,
+                      style="Small.TLabel").pack(side="top", anchor="w", pady=(0, 6))
         ttk.Label(self.body, text="Emergency topics", style="Heading.TLabel").pack(side="top", anchor="w")
         ttk.Label(self.body, text="Navigation placeholders. Each topic currently opens fictional test content.",
                   style="Small.TLabel").pack(side="top", anchor="w", pady=(0, 6))
@@ -305,8 +381,10 @@ class MenaMedicalApp:
 
 
 def run_app(services: AppServices) -> None:
+    """Interactive entry point: the only path that may show the startup
+    consent prompt (and only when the configuration allows persistence)."""
     root = tk.Tk()
-    MenaMedicalApp(root, services)
+    MenaMedicalApp(root, services, request_consent=True)
     root.mainloop()
 
 
@@ -387,6 +465,9 @@ def run_smoke_test(services: AppServices) -> Dict[str, object]:
         app.show_home()
         root.update_idletasks()
         obs["final_view"] = app.current_view
+        # Headless path: never prompts, never saves.
+        obs["consent_prompted"] = app.consent_dialog is not None
+        obs["session_store_open"] = services.session_store is not None
         return obs
     finally:
         root.destroy()

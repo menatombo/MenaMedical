@@ -37,7 +37,10 @@ ALLOWED_SETTINGS = {
 }
 
 # Session persistence is off by default (session-only). Enabling it here only
-# *allows* the UI to offer it; the operator must also opt in on screen.
+# *allows* it: the interactive app then asks for consent at every startup
+# (decline is the default) and headless commands never save.
+# Retention, approved by the technical lead: default 7 days, maximum 30 days.
+# Out-of-range or non-integer values are rejected (warning) and the default is used.
 DEFAULT_SESSION_RETENTION_DAYS = 7
 MAX_SESSION_RETENTION_DAYS = 30  # no automatic indefinite retention
 

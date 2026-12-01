@@ -29,6 +29,9 @@ Rules enforced here:
   and a pathway whose content class differs from the gate is refused.
 * The development banner (app chrome), the synthetic content strip and the
   fictional-pathway notice are visible on every assessment screen.
+* Session saving is never turned on here: it is enabled only through the
+  startup consent prompt (``ui/consent.py``). These screens show the saving
+  status and offer saved-session listing, resume, delete and "stop saving".
 """
 
 from __future__ import annotations
@@ -53,15 +56,12 @@ CORRECTION_ACTOR = LOCAL_OPERATOR  # structured; not a verified identity
 ACKNOWLEDGED_SUFFIX = "Acknowledged \u2014 the escalation is still active."
 REFERENCE_LABEL = "FICTIONAL TEST REFERENCE \u2014 NOT MEDICAL GUIDANCE."
 SESSION_ONLY_NOTICE = "Sessions are not saved: they exist only while the app is open (session-only)."
-PERSISTENCE_OFF_NOTICE = "Session saving is off for this run. Sessions end when the app closes."
+PERSISTENCE_OFF_NOTICE = ("Session saving is off for this run. Sessions end when the app closes. (Saving can only be "
+                          "turned on in the consent prompt shown when the app starts.)")
+PERSISTENCE_DECLINED_NOTICE = ("Session saving was declined at startup for this run. Sessions end when the app "
+                               "closes. To save sessions, restart the app and accept the startup prompt.")
 PERSISTENCE_ON_NOTICE = ("Session saving is ON for this run (fictional test data; the saved file is not encrypted "
                          "in this prototype).")
-PERSISTENCE_OPT_IN_TEXT = (
-    "Saving keeps fictional test sessions in a separate file on this computer so they can be resumed. "
-    "Saved sessions are deleted automatically after {days} days, and you can delete one or all of them at any "
-    "time. Deleting removes them from the app's file; it cannot guarantee physical erasure from the disk or from "
-    "backups. The saved file is not encrypted in this prototype, so use fictional test answers only. "
-    + IDENTITY_NOTICE)
 ACTION_LABELS = {
     "restart_on_current_release": "Restart on the current release",
     "end_session": "End this session",
@@ -484,13 +484,13 @@ class AssessmentScreen:
             self.notice_text = "Acknowledgment recorded. The escalation is still active. " + IDENTITY_NOTICE
             self.render()
 
-    # -- optional session persistence (off by default; opt-in per run) ---------------
+    # -- optional session persistence (off by default; startup consent per run) ------
     @property
     def session_store(self):
         return getattr(self.app.services, "session_store", None)
 
     def _persist(self) -> None:
-        """Save the engine's latest state if the operator opted in. A failed save
+        """Save the engine's latest state if consent was given at startup. A failed save
         never changes the in-memory session; it is reported on screen."""
         store = self.session_store
         if store is None or self._state is None:
@@ -502,6 +502,9 @@ class AssessmentScreen:
             self.persist_notice = f"This session could not be saved ({exc}) It continues in memory only."
 
     def _render_persistence_section(self) -> None:
+        """Status and controls only. Saving is turned on solely through the
+        startup consent prompt of the interactive app; there is no in-session
+        opt-in."""
         app = self.app
         svc = app.services
         self.persistence_buttons = {}
@@ -511,11 +514,9 @@ class AssessmentScreen:
             ttk.Label(box, text=SESSION_ONLY_NOTICE, wraplength=1000).pack(anchor="w")
             return
         if self.session_store is None:
-            ttk.Label(box, text=PERSISTENCE_OFF_NOTICE, wraplength=1000).pack(anchor="w")
-            b = ttk.Button(box, text="Save test sessions on this computer\u2026", style="Nav.TButton",
-                           command=self.show_persistence_opt_in)
-            b.pack(anchor="w", pady=2)
-            self.persistence_buttons["opt_in"] = b
+            declined = getattr(svc, "persistence_consent", None) == "declined"
+            ttk.Label(box, text=PERSISTENCE_DECLINED_NOTICE if declined else PERSISTENCE_OFF_NOTICE,
+                      wraplength=1000).pack(anchor="w")
             return
         ttk.Label(box, text=PERSISTENCE_ON_NOTICE, wraplength=1000).pack(anchor="w")
         for key, label, cmd in (("saved", "Saved test sessions\u2026", self.show_saved_sessions),
@@ -532,35 +533,12 @@ class AssessmentScreen:
         self.action_buttons = {}
         self._header(title)
 
-    def show_persistence_opt_in(self) -> None:
-        svc = self.app.services
-        if not getattr(svc, "session_persistence_allowed", False):
-            self.show_picker()
-            return
-        self._simple_screen("persist_opt_in", "Save test sessions on this computer?")
-        ttk.Label(self.app.body, text=PERSISTENCE_OPT_IN_TEXT.format(days=svc.settings.session_retention_days),
-                  wraplength=1000, justify="left").pack(anchor="w", pady=6)
-        row = ttk.Frame(self.app.body)
-        row.pack(anchor="w", pady=8)
-        for key, label, cmd in (("confirm_opt_in", "Turn on saving for this run", self.confirm_persistence_opt_in),
-                                ("cancel", "Cancel (keep session-only)", self.show_picker)):
-            b = ttk.Button(row, text=label, style="Nav.TButton", command=cmd)
-            b.pack(side="left", padx=(0, 8))
-            self.action_buttons[key] = b
-        self.action_buttons["cancel"].focus_set()
-
-    def confirm_persistence_opt_in(self) -> None:
-        try:
-            message = self.app.services.enable_session_persistence()
-            self._persist()
-        except SessionStoreError as exc:
-            message = f"Session saving could not be turned on: {exc}"
-        self.show_picker()
-        ttk.Label(self.app.body, text=message, wraplength=1000).pack(anchor="w", pady=4)
-
     def stop_persistence(self) -> None:
         self.app.services.disable_session_persistence()
         self.persist_notice = ""
+        refresh = getattr(self.app, "refresh_persistence_status", None)
+        if refresh is not None:
+            refresh()
         self.show_picker()
 
     def show_saved_sessions(self) -> None:
@@ -809,23 +787,29 @@ class AssessmentScreen:
         self.correction_reason_var = tk.StringVar(master=app.root,
                                                   value=previous_code if previous_code in REASON_CODES else "")
         self.reason_widgets = []
-        for code in REASON_CODES:
-            rb = ttk.Radiobutton(app.body, text=REASON_LABELS[code], value=code, variable=self.correction_reason_var)
-            rb.pack(anchor="w")
+        # Compact grid (three per row, row by row in Tab order) so the whole form,
+        # including Record / Cancel, fits the default window and stays reachable
+        # with Tab (widgets clipped off the window are skipped by Tab).
+        grid = ttk.Frame(app.body)
+        grid.pack(anchor="w")
+        for i, code in enumerate(REASON_CODES):
+            rb = ttk.Radiobutton(grid, text=REASON_LABELS[code], value=code, variable=self.correction_reason_var)
+            rb.grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 16))
             rb.bind("<Return>", lambda e: self.submit_correction())
             self.reason_widgets.append(rb)
             self.action_buttons[f"reason:{code}"] = rb
-        ttk.Label(app.body, text=IDENTITY_NOTICE, wraplength=1000, justify="left").pack(anchor="w", pady=(4, 0))
         if self.error_text:
             ttk.Label(app.body, text=self.error_text, foreground="#8B0000").pack(anchor="w", pady=4)
         row = ttk.Frame(app.body)
-        row.pack(side="top", anchor="w", pady=10)
+        row.pack(side="top", anchor="w", pady=(8, 4))
         b = ttk.Button(row, text="Record correction (Enter)", style="Nav.TButton", command=self.submit_correction)
         b.pack(side="left", padx=(0, 8))
         self.action_buttons["record_correction"] = b
         c = ttk.Button(row, text="Cancel", style="Nav.TButton", command=self.cancel_correction)
         c.pack(side="left")
         self.action_buttons["cancel"] = c
+        ttk.Label(app.body, text=IDENTITY_NOTICE, wraplength=1000, justify="left",
+                  style="Small.TLabel").pack(anchor="w", pady=(2, 0))
 
     def set_correction_reason(self, code: str) -> None:
         """Select one of the structured reason codes (same as clicking its radio button)."""

@@ -1,5 +1,5 @@
-"""UI tests for acknowledgment, reason codes, identity wording and the opt-in
-session persistence screens. Synthetic, nonmedical content only."""
+"""UI tests for acknowledgment, reason codes, identity wording and the
+consent-gated session persistence screens. Synthetic, nonmedical content only."""
 
 import json
 import unittest
@@ -13,7 +13,7 @@ if _tk_usable():
     import tkinter
     from tkinter import ttk
     from mena_medical.assessment.audit import IDENTITY_NOTICE, REASON_CODES, REASON_LABELS
-    from mena_medical.ui.app import MenaMedicalApp
+    from mena_medical.ui.app import CONTENT_LABEL, DEV_BANNER, MenaMedicalApp
     from mena_medical.ui.assessment_view import (ACKNOWLEDGED_SUFFIX, ESCALATION_PREFIX, PERSISTENCE_OFF_NOTICE,
                                                  PERSISTENCE_ON_NOTICE, SESSION_ONLY_NOTICE)
 
@@ -111,21 +111,22 @@ class PersistenceUiTests(UiAssessmentBase):
     def opt_in(self):
         self.a.show_picker()
         self.assertIn(PERSISTENCE_OFF_NOTICE, self.text())
-        self.a.persistence_buttons["opt_in"].invoke()
-        self.assertEqual(self.a.view, "persist_opt_in")
-        t = self.text()
-        self.assertIn("not encrypted", t)
-        self.assertIn("physical erasure", t)
-        self.assertIn(IDENTITY_NOTICE, t)
-        self.assertFalse(self.db.exists())  # nothing written before confirmation
-        self.a.action_buttons["confirm_opt_in"].invoke()
+        self.assertEqual(self.a.persistence_buttons, {})  # no in-session opt-in
+        dlg = self.app.request_persistence_consent()
+        t = dlg.visible_text()
+        for needed in ("not encrypted", "physical erasure", IDENTITY_NOTICE, DEV_BANNER, CONTENT_LABEL):
+            self.assertIn(needed, t)
+        self.assertFalse(self.db.exists())  # nothing written before consent
+        dlg.accept_button.invoke()
+        self.assertEqual(dlg.result, "accepted")
         self.assertTrue(self.db.exists())
+        self.a.show_picker()
         self.assertIn(PERSISTENCE_ON_NOTICE, self.text())
 
-    def test_cancel_keeps_session_only(self):
-        self.a.show_picker()
-        self.a.persistence_buttons["opt_in"].invoke()
-        self.a.action_buttons["cancel"].invoke()
+    def test_decline_keeps_session_only(self):
+        dlg = self.app.request_persistence_consent()
+        dlg.decline_button.invoke()
+        self.assertEqual(dlg.result, "declined")
         self.assertFalse(self.db.exists())
         self.assertIsNone(self.services.session_store)
 

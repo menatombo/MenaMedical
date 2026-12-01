@@ -217,17 +217,67 @@ class DismissalTests(unittest.TestCase):
 
 
 class ClearanceDefinitionTests(unittest.TestCase):
-    def test_defaults_are_recorded_and_conservative(self):
-        d = robot_definition()
-        for esc in d["escalations"]:
-            esc.pop("clearance")
-        self.assertTrue(all(x.clearance == CLEARANCE_AUTO for x in parse_pathway(d).escalations))
-        d.update(content_class="clinical", is_synthetic=False)
+    def test_missing_clearance_rejects_definition(self):
+        """There is no implicit default: a condition without a clearance rule
+        rejects the whole pathway, synthetic or not."""
+        for synthetic in (True, False):
+            for i in range(2):
+                d = robot_definition()
+                if not synthetic:
+                    d.update(content_class="clinical", is_synthetic=False)
+                d["escalations"][i].pop("clearance")
+                with self.assertRaises(PathwayDefinitionError, msg=(synthetic, i)):
+                    parse_pathway(d)
+
+    def test_every_shipped_condition_declares_clearance(self):
+        from tests.helpers import load_json
+        data = load_json("synthetic_assessment_pathways.json")
+        for pathway in data["pathways"]:
+            for esc in pathway["escalations"]:
+                self.assertIn(esc.get("clearance"), (CLEARANCE_AUTO, CLEARANCE_NOT_AUTO), esc["id"])
+
+    def test_missing_clearance_rejects_package(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from mena_medical.db.connection import MEMORY, open_database
+        from mena_medical.db.fixtures import load_synthetic_fixtures
+        from mena_medical.db.migrations import migrate
+        from mena_medical.errors import FixtureError
+        from tests.helpers import FIXTURES, load_json
+        data = load_json("synthetic_assessment_pathways.json")
+        data["pathways"][1]["escalations"][-1].pop("clearance")
+        conn = open_database(MEMORY)
+        migrate(conn)
         try:
-            p = parse_pathway(d)
-        except PathwayDefinitionError:
-            return  # non-synthetic definitions may be refused outright, which is stricter still
-        self.assertTrue(all(x.clearance == CLEARANCE_NOT_AUTO for x in p.escalations))
+            with tempfile.TemporaryDirectory() as tmp:
+                p = Path(tmp) / "pathways.json"
+                p.write_text(json.dumps(data), encoding="utf-8")
+                with self.assertRaises((FixtureError, PathwayDefinitionError)):
+                    load_synthetic_fixtures(conn, FIXTURES / "synthetic_reference_fixtures.json", p,
+                                            links_file=FIXTURES / "synthetic_reference_links.json")
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM assessment_pathways").fetchone()[0], 0)
+        finally:
+            conn.close()
+
+    def test_missing_clearance_disables_assessments(self):
+        import json
+        from mena_medical.services import AppServices
+        from tests.helpers import TempAppRoot
+        tmp = TempAppRoot()
+        try:
+            f = tmp.root / "knowledge" / "fixtures" / "synthetic_assessment_pathways.json"
+            d = json.loads(f.read_text(encoding="utf-8"))
+            d["pathways"][0]["escalations"][0].pop("clearance")
+            f.write_text(json.dumps(d), encoding="utf-8")
+            svc = AppServices.create(tmp.paths())
+            try:
+                self.assertFalse(svc.status.reference_ready)
+                self.assertIsNone(svc.engine)
+            finally:
+                svc.close()
+        finally:
+            tmp.cleanup()
 
     def test_invalid_policy_values_rejected(self):
         for key, value in (("clearance", "auto"), ("clearance", True), ("clearance", None),

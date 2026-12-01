@@ -3,8 +3,11 @@
 Guarantees
 ----------
 * Opt-in only: the store is never created unless persistence is enabled in
-  config *and* the operator opts in on screen; ``SessionStore.open`` with
-  ``create=False`` never creates a file.
+  config *and* the operator accepts the startup consent prompt for that run;
+  ``SessionStore.open`` with ``create=False`` never creates a file.
+* Consent decisions that enable or stop saving are kept as lifecycle notes
+  (``lifecycle_notes``: kind, mechanism, timestamp, expiry). They contain no
+  personal data and follow the same bounded retention as sessions.
 * Each session row records the session id, pathway id and version, the stored
   pathway definition hash, content class, state format, lifecycle state,
   escalation flag, timestamps, a bounded expiry, the codec name and a snapshot.
@@ -34,7 +37,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -46,7 +51,7 @@ from ..errors import (MenaMedicalError, SessionStoreCorruptError, SessionStoreEr
                       SessionStoreIncompatibleError, StateValidationError)
 from .codec import NULL_CODEC, SessionCodec, check_codec_for_content
 
-STORE_FORMAT = 1
+STORE_FORMAT = 2  # 2: lifecycle_notes table (startup consent decisions)
 GENESIS_HASH = "0" * 64
 
 LOAD_OK = "ok"
@@ -86,6 +91,13 @@ CREATE TABLE session_events (
     payload    BLOB NOT NULL,
     PRIMARY KEY (session_id, seq)
 );
+CREATE TABLE lifecycle_notes (
+    note_id     INTEGER PRIMARY KEY,
+    kind        TEXT NOT NULL CHECK (kind IN ('persistence_consent_accepted', 'persistence_stopped')),
+    mechanism   TEXT NOT NULL CHECK (mechanism IN ('startup_prompt', 'operator_stop')),
+    recorded_at TEXT NOT NULL,
+    expires_at  TEXT NOT NULL
+);
 CREATE TRIGGER trg_session_events_append_only
 BEFORE UPDATE ON session_events
 BEGIN
@@ -98,7 +110,10 @@ BEGIN
     SELECT RAISE(ABORT, 'session events must be appended in order without gaps or duplicates');
 END;
 """
-_TABLES = {"store_meta", "sessions", "session_events"}
+# Damaged files can surface as SQLite errors or as undecodable text values.
+_DB_ERRORS = (sqlite3.Error, UnicodeDecodeError, ValueError)
+_TABLES = {"store_meta", "sessions", "session_events", "lifecycle_notes"}
+NOTE_KINDS = {"persistence_consent_accepted": "startup_prompt", "persistence_stopped": "operator_stop"}
 
 
 def _canonical(obj: Any) -> bytes:
@@ -167,7 +182,8 @@ class SessionStore:
     @classmethod
     def open(cls, path: Path, engine: AssessmentEngine, definition_hash: Callable[[str, str], Optional[str]],
              content_class: str = "synthetic", codec: SessionCodec = NULL_CODEC, retention_days: int = 7,
-             create: bool = False, now: Optional[Callable[[], datetime]] = None) -> "SessionStore":
+             create: bool = False, now: Optional[Callable[[], datetime]] = None,
+             busy_timeout: float = 5.0) -> "SessionStore":
         """Open (and, only if ``create``, create) the store. Raises
         SessionStoreError subclasses; never modifies a damaged or newer file."""
         check_codec_for_content(codec, content_class)
@@ -176,44 +192,74 @@ class SessionStore:
             raise SessionStoreError("Session retention must be a bounded number of days.")
         path = Path(path)
         now = now or (lambda: datetime.now(timezone.utc))
-        exists = path.exists()
-        if not exists and not create:
-            raise SessionStoreError("No session store exists (session persistence was never enabled).")
-        if exists:
-            cls._inspect_read_only(path, codec)
+        if not path.exists():
+            if not create:
+                raise SessionStoreError("No session store exists (session persistence was never enabled).")
+            cls._create_atomically(path, codec, now)
+        cls._inspect_read_only(path, codec)
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(str(path), isolation_level=None, timeout=5)
-        except (OSError, sqlite3.Error) as exc:
+            conn = sqlite3.connect(str(path), isolation_level=None, timeout=busy_timeout)
+        except (OSError,) + _DB_ERRORS as exc:
             raise SessionStoreError("The session store could not be opened.") from exc
         try:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys = ON")
             conn.execute("PRAGMA secure_delete = ON")
             conn.execute("PRAGMA temp_store = MEMORY")
-            conn.execute("PRAGMA journal_mode = WAL")
             conn.execute("PRAGMA synchronous = FULL")
-            if not exists:
-                conn.execute("BEGIN IMMEDIATE")
-                for stmt in _split_sql(_SCHEMA):
-                    conn.execute(stmt)
-                conn.execute("INSERT INTO store_meta(key, value) VALUES ('store_format', ?)", (str(STORE_FORMAT),))
-                conn.execute("INSERT INTO store_meta(key, value) VALUES ('codec', ?)", (codec.name,))
-                conn.execute("INSERT INTO store_meta(key, value) VALUES ('created_at', ?)", (_utc(now()),))
-                conn.execute("COMMIT")
-        except sqlite3.Error as exc:
-            _rollback(conn)
+        except _DB_ERRORS as exc:
             conn.close()
             raise SessionStoreError("The session store could not be prepared.") from exc
         store = cls(conn, path, engine, definition_hash, content_class, codec, retention_days, now)
-        store.purge_expired()
+        try:
+            store.purge_expired()
+        except SessionStoreError:
+            store.close()
+            raise
         return store
+
+    @staticmethod
+    def _create_atomically(path: Path, codec: SessionCodec, now: Callable[[], datetime]) -> None:
+        """Build a complete store in a temporary file beside ``path`` and move
+        it into place only if ``path`` still does not exist. Another instance
+        therefore never sees a half-created store, and an existing file (ours
+        or anyone's) is never overwritten."""
+        tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.creating")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(tmp), isolation_level=None)
+            try:
+                conn.execute("PRAGMA journal_mode = WAL")  # persistent in the file header
+                conn.execute("BEGIN IMMEDIATE")
+                for stmt in _split_sql(_SCHEMA):
+                    conn.execute(stmt)
+                for key, value in (("store_format", str(STORE_FORMAT)), ("codec", codec.name),
+                                   ("created_at", _utc(now()))):
+                    conn.execute("INSERT INTO store_meta(key, value) VALUES (?, ?)", (key, value))
+                conn.execute("COMMIT")
+            finally:
+                conn.close()
+            try:
+                if os.name == "nt":
+                    os.rename(tmp, path)  # Windows: fails if the target exists (never overwrites)
+                else:
+                    os.link(tmp, path)    # POSIX: atomic, fails if the target exists
+            except FileExistsError:
+                pass  # created meanwhile by another instance; it is inspected next
+        except (OSError,) + _DB_ERRORS as exc:
+            raise SessionStoreError("The session store could not be created.") from exc
+        finally:
+            for leftover in (tmp, Path(f"{tmp}-wal"), Path(f"{tmp}-shm"), Path(f"{tmp}-journal")):
+                try:
+                    leftover.unlink()
+                except OSError:
+                    pass
 
     @staticmethod
     def _inspect_read_only(path: Path, codec: SessionCodec) -> None:
         try:
             ro = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
-        except sqlite3.Error as exc:
+        except _DB_ERRORS as exc:
             raise SessionStoreCorruptError("The session store file could not be read; it was left untouched.") from exc
         try:
             try:
@@ -221,11 +267,23 @@ class SessionStore:
                     raise SessionStoreCorruptError("The session store failed its integrity check; it was left "
                                                    "untouched.")
                 tables = {r[0] for r in ro.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+                if "store_meta" in tables:
+                    # A store from another format version is incompatible, not damaged; check this
+                    # before the exact schema comparison so the operator gets the right message.
+                    early = dict(ro.execute("SELECT key, value FROM store_meta").fetchall())
+                    fmt = early.get("store_format")
+                    if isinstance(fmt, str) and fmt.isdigit() and int(fmt) != STORE_FORMAT:
+                        raise SessionStoreIncompatibleError(
+                            "The session store was written by a different version of the app (storage "
+                            f"format {fmt}); it was left untouched and cannot be opened by this build.")
                 if not _TABLES <= tables:
                     raise SessionStoreCorruptError("The file is not a Mena Medical session store; it was left "
                                                    "untouched.")
+                if _schema_objects(ro) != _expected_schema():
+                    raise SessionStoreCorruptError("The session store's schema (tables or safeguards) does not "
+                                                   "match this build; it was left untouched.")
                 meta = dict(ro.execute("SELECT key, value FROM store_meta").fetchall())
-            except sqlite3.Error as exc:
+            except _DB_ERRORS as exc:
                 raise SessionStoreCorruptError("The session store file is damaged; it was left untouched.") from exc
         finally:
             ro.close()
@@ -315,9 +373,9 @@ class SessionStore:
         conn = self._require_conn()
         try:
             rows = conn.execute("SELECT * FROM sessions ORDER BY updated_at DESC, session_id").fetchall()
-        except sqlite3.Error as exc:
+            return [self._summary(r) for r in rows]
+        except _DB_ERRORS + (LookupError,) as exc:
             raise SessionStoreCorruptError("Saved sessions could not be listed.") from exc
-        return [self._summary(r) for r in rows]
 
     @staticmethod
     def _summary(r: sqlite3.Row) -> SessionSummary:
@@ -329,7 +387,7 @@ class SessionStore:
         conn = self._require_conn()
         try:
             row = conn.execute("SELECT * FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
-        except sqlite3.Error:
+        except _DB_ERRORS:
             return LoadResult(LOAD_CORRUPT, "The saved session could not be read.")
         if row is None:
             return LoadResult(LOAD_BLOCKED, "That saved session does not exist (it may have expired or been deleted).")
@@ -344,7 +402,13 @@ class SessionStore:
             data = json.loads(snapshot.decode("utf-8"))
             if not isinstance(data, dict) or _canonical(data.get("audit")) != _canonical(events):
                 raise SessionStoreCorruptError("snapshot does not match the event log")
-        except (SessionStoreCorruptError, ValueError, UnicodeDecodeError, TypeError, sqlite3.Error):
+            # The summary columns are not hash-covered: they must agree with the
+            # verified snapshot, so a damaged row can never hide an escalation.
+            if (row["pathway_id"], row["pathway_version"], row["lifecycle"], bool(row["escalated"])) != (
+                    data.get("pathway_id"), data.get("version"), data.get("status"),
+                    bool(data.get("active_escalations"))):
+                raise SessionStoreCorruptError("session summary does not match the snapshot")
+        except (SessionStoreCorruptError, TypeError) + _DB_ERRORS:
             return LoadResult(LOAD_CORRUPT, "The saved session failed its integrity check and cannot be opened. "
                                             "It was left unchanged.", summary=summary)
         if row["state_format"] != STATE_FORMAT or data.get("state_format") != STATE_FORMAT:
@@ -400,10 +464,47 @@ class SessionStore:
         return self._delete("DELETE FROM sessions WHERE session_id = ?", (session_id,)) > 0
 
     def delete_all(self) -> int:
+        """Delete every saved session and every lifecycle note."""
+        self._delete("DELETE FROM lifecycle_notes", (), compact=False)
         return self._delete("DELETE FROM sessions", ())
 
     def purge_expired(self) -> int:
-        return self._delete("DELETE FROM sessions WHERE expires_at <= ?", (_utc(self._now()),), compact=False)
+        """Delete expired sessions and notes. Rows whose dates are unreadable or
+        whose expiry lies further than the maximum retention after creation (for
+        example a damaged date) are treated as expired, so damage can never
+        extend retention."""
+        now = _utc(self._now())
+        bounded = ("expires_at <= ? OR julianday(expires_at) IS NULL OR julianday({created}) IS NULL"
+                   " OR julianday(expires_at) - julianday({created}) > ?")
+        args = (now, MAX_SESSION_RETENTION_DAYS + 1)
+        self._delete("DELETE FROM lifecycle_notes WHERE " + bounded.format(created="recorded_at"), args,
+                     compact=False)
+        return self._delete("DELETE FROM sessions WHERE " + bounded.format(created="created_at"), args,
+                            compact=False)
+
+    # -- lifecycle notes (consent decisions; no personal data) --------------------------
+    def record_lifecycle_note(self, kind: str) -> None:
+        if kind not in NOTE_KINDS:
+            raise SessionStoreError("Unknown lifecycle note.")
+        conn = self._require_conn()
+        now = self._now()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("INSERT INTO lifecycle_notes(kind, mechanism, recorded_at, expires_at) VALUES (?, ?, ?, ?)",
+                         (kind, NOTE_KINDS[kind], _utc(now), _utc(now + timedelta(days=self.retention_days))))
+            conn.execute("COMMIT")
+        except _DB_ERRORS as exc:
+            _rollback(conn)
+            raise SessionStoreError("The lifecycle note could not be recorded.") from exc
+
+    def lifecycle_notes(self) -> List[Dict[str, str]]:
+        conn = self._require_conn()
+        try:
+            rows = conn.execute("SELECT kind, mechanism, recorded_at, expires_at FROM lifecycle_notes"
+                                " ORDER BY note_id").fetchall()
+        except _DB_ERRORS as exc:
+            raise SessionStoreCorruptError("Lifecycle notes could not be read.") from exc
+        return [dict(r) for r in rows]
 
     def _delete(self, sql: str, args: Tuple, compact: bool = True) -> int:
         conn = self._require_conn()
@@ -411,7 +512,7 @@ class SessionStore:
             conn.execute("BEGIN IMMEDIATE")
             n = conn.execute(sql, args).rowcount
             conn.execute("COMMIT")
-        except sqlite3.Error as exc:
+        except _DB_ERRORS as exc:
             _rollback(conn)
             raise SessionStoreError("Saved sessions could not be deleted.") from exc
         if n and compact:
@@ -427,13 +528,37 @@ class SessionStore:
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             conn.execute("VACUUM")
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        except sqlite3.Error as exc:
+        except _DB_ERRORS as exc:
             raise SessionStoreError("Deleted sessions were removed but the store could not be compacted.") from exc
 
     def _require_conn(self) -> sqlite3.Connection:
         if self._conn is None:
             raise SessionStoreError("The session store is closed.")
         return self._conn
+
+
+_EXPECTED_SCHEMA: Optional[frozenset] = None
+
+
+def _schema_objects(conn: sqlite3.Connection) -> frozenset:
+    return frozenset(tuple(r) for r in conn.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"))
+
+
+def _expected_schema() -> frozenset:
+    """The exact schema objects (tables and append-only/in-order triggers) a
+    store of this format must contain; a renamed column or a dropped trigger
+    marks the file as damaged."""
+    global _EXPECTED_SCHEMA
+    if _EXPECTED_SCHEMA is None:
+        mem = sqlite3.connect(":memory:")
+        try:
+            for stmt in _split_sql(_SCHEMA):
+                mem.execute(stmt)
+            _EXPECTED_SCHEMA = _schema_objects(mem)
+        finally:
+            mem.close()
+    return _EXPECTED_SCHEMA
 
 
 def _split_sql(script: str) -> List[str]:
@@ -454,5 +579,5 @@ def _rollback(conn: sqlite3.Connection) -> None:
     try:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
-    except sqlite3.Error:
+    except _DB_ERRORS:
         pass

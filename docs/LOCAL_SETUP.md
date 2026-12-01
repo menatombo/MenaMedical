@@ -125,7 +125,13 @@ from paths with spaces. From the project root:
 .\.env\python.exe run_mena_medical.py --status      # print startup status only (no window)
 .\.env\python.exe run_mena_medical.py --smoke-test  # off-screen GUI smoke test (PASS/FAIL)
 .\.env\python.exe run_tests.py                      # automated tests (unittest)
+.\.env\python.exe -B scripts\public_set_check.py    # run the tests from a temp copy of the public files only
+.\.env\python.exe -B scripts\publication_audit.py   # audit the public file set (add --write to regenerate the manifest)
 ```
+
+`-B` stops Python from writing `__pycache__` bytecode. `--status` and `--smoke-test` are
+non-interactive: they never show the session-saving consent prompt and never save sessions.
+The QA pass and its results are summarised in `docs\QA_REPORT.md`.
 
 Writable data: the app creates `data\mena_medical_dev.sqlite3` (gitignored) and rebuilds it
 from `knowledge\fixtures\` when the fixtures change. Override the location, in order of
@@ -141,9 +147,12 @@ development mode.
 
 Session persistence is **off by default**: assessment sessions live only in memory and end
 when the app closes. To allow saving fictional test sessions, add
-`"session_persistence_enabled": true` (and optionally `"session_retention_days": 1-30`,
-default 7) to `config\settings.local.json`, then opt in on screen each run (test pathway
-picker → "Save test sessions on this computer…"). Saved sessions go to
+`"session_persistence_enabled": true` (and optionally `"session_retention_days": 1-30`;
+approved default 7, maximum 30; values outside that range are rejected and 7 is used) to
+`config\settings.local.json`. The app then shows a consent prompt each time it starts.
+"Decline — keep sessions in memory only" is focused by default, and Escape or closing the
+prompt also declines; Tab then Enter (or Space) on "Allow saving for this run" turns saving on
+for that run only. There is no way to turn saving on later in the same run. Saved sessions go to
 `data\sessions.sqlite3` (gitignored, separate from the knowledge database), are not
 encrypted in this prototype, are deleted automatically after the retention period, and can be
 deleted from "Saved test sessions…". Deletion is logical; it does not guarantee physical
@@ -192,4 +201,12 @@ first to confirm offline behaviour, then run `.\.env\python.exe run_mena_medical
    banner stays and says it is still active. "Correct a recorded answer…" asks for one of six
    listed reasons (radio buttons, no free text) and notes that actions are recorded as an
    unauthenticated local operator. There is no button that clears or dismisses an escalation.
-9. **Close** the window; no error dialog or console traceback appears.
+9. **Consent prompt** (only with `"session_persistence_enabled": true` in
+   `config\settings.local.json`): at launch a dialog shows the development banner, the
+   synthetic-content strip, and explains storage, retention (7 days), deletion and that the
+   file is not encrypted. "Decline" has the focus; Escape, closing the dialog, or Enter
+   declines and nothing is written. Relaunch, press Tab then Enter: saving is on for that run,
+   and the status line says so.
+10. **Long screens**: with the text size increased (Ctrl+=) or the window made small, the
+   content area scrolls; tabbing to a control below the visible area scrolls it into view.
+11. **Close** the window; no error dialog or console traceback appears.

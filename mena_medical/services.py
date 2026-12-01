@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass, field
-from typing import List, Optional
+from datetime import datetime, timezone
+from typing import Dict, List, Optional
 
 from . import APP_NAME, APP_VERSION, BUILD_KIND
 from .assessment.engine import AssessmentEngine
@@ -25,6 +26,11 @@ from .db.migrations import migrate
 from .errors import MenaMedicalError, SessionStoreError
 from .inference.adapter import InferenceAdapter, build_inference_adapter
 from .paths import AppPaths
+
+
+CONSENT_NOT_ASKED = "not_asked"
+CONSENT_ACCEPTED = "accepted"
+CONSENT_DECLINED = "declined"
 
 
 @dataclass
@@ -62,15 +68,66 @@ class AppServices:
         self.app_name = APP_NAME
         self.app_version = APP_VERSION
         self.build_kind = BUILD_KIND
-        self.session_store = None  # created only after config *and* on-screen opt-in
+        self.session_store = None  # created only after config *and* startup consent for this run
+        # Consent applies to this run only and is never read back from disk.
+        self.persistence_consent = CONSENT_NOT_ASKED
+        # Lifecycle notes for this run (no personal data). Accepted consent is
+        # also written to the session store; a decline is kept in memory only,
+        # because declining means nothing is written to disk.
+        self.lifecycle_notes: List[Dict[str, str]] = []
 
     # -- optional session persistence (off by default) ------------------------------
     @property
     def session_persistence_allowed(self) -> bool:
         """True only if config allows it and assessments are available. Allowing
-        is not enabling: the operator must still opt in on screen."""
+        is not enabling: the operator must still accept the startup consent prompt."""
         return bool(self.settings.session_persistence_enabled and self.engine is not None
                     and self.repository is not None)
+
+    @property
+    def consent_required(self) -> bool:
+        """True when the interactive app must ask for consent at startup."""
+        return self.session_persistence_allowed and self.persistence_consent == CONSENT_NOT_ASKED
+
+    def _note(self, kind: str, mechanism: str) -> Dict[str, str]:
+        note = {"kind": kind, "mechanism": mechanism,
+                "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        self.lifecycle_notes.append(note)
+        return note
+
+    def decline_persistence_consent(self) -> str:
+        """Startup prompt declined (also the default on Escape or close): this run
+        is memory-only. Nothing is written to disk."""
+        self.disable_session_persistence(record=False)
+        self.persistence_consent = CONSENT_DECLINED
+        self._note("persistence_consent_declined", "startup_prompt")
+        self.status.session_persistence = (
+            "Session persistence: declined at startup; this run keeps sessions in memory only.")
+        return "Session saving was declined. Sessions exist only while the app is open."
+
+    def accept_persistence_consent(self) -> str:
+        """Startup prompt accepted: open (or create) the store for this run and
+        record the decision as a lifecycle note. If the store cannot be opened the
+        run stays memory-only and the message says so (never raises)."""
+        if not self.session_persistence_allowed:
+            return self.decline_persistence_consent()
+        self.persistence_consent = CONSENT_ACCEPTED
+        self._note("persistence_consent_accepted", "startup_prompt")
+        try:
+            if self.session_store is None:
+                self.session_store = self._open_session_store(create=True)
+            self.session_store.record_lifecycle_note("persistence_consent_accepted")
+        except SessionStoreError as exc:
+            self.disable_session_persistence(record=False)
+            self.status.session_persistence = (
+                "Session persistence: accepted at startup but the session store could not be opened; this run "
+                "keeps sessions in memory only.")
+            return f"Session saving could not be turned on: {exc} Sessions exist only while the app is open."
+        self.status.session_persistence = (
+            f"Session persistence: on for this run (accepted at startup; retention "
+            f"{self.settings.session_retention_days} days).")
+        return (f"Test sessions will be saved on this computer for up to {self.settings.session_retention_days} "
+                "days, unless deleted sooner.")
 
     def _open_session_store(self, create: bool):
         from .sessions import SessionStore
@@ -78,20 +135,18 @@ class AppServices:
                                  self.repository.pathway_definition_sha256, content_class=self.gate.content_class,
                                  retention_days=self.settings.session_retention_days, create=create)
 
-    def enable_session_persistence(self) -> str:
-        """Called only after the on-screen opt-in. Returns a message; raises
-        SessionStoreError (the session simply stays in memory)."""
-        if not self.session_persistence_allowed:
-            raise SessionStoreError("Session persistence is disabled in the configuration.")
-        if self.session_store is None:
-            self.session_store = self._open_session_store(create=True)
-        return (f"Test sessions will be saved on this computer for up to {self.settings.session_retention_days} "
-                "days, unless deleted sooner.")
-
-    def disable_session_persistence(self) -> None:
+    def disable_session_persistence(self, record: bool = True) -> None:
+        """Stop saving for the rest of this run (operator stop or shutdown)."""
         if self.session_store is not None:
+            if record:
+                self._note("persistence_stopped", "operator_stop")
+                try:
+                    self.session_store.record_lifecycle_note("persistence_stopped")
+                except SessionStoreError:
+                    pass
             self.session_store.close()
             self.session_store = None
+            self.status.session_persistence = "Session persistence: stopped for this run (memory only)."
 
     def _housekeep_sessions(self) -> None:
         """Purge expired saved sessions at startup, even if persistence is now
@@ -172,15 +227,16 @@ class AppServices:
         inference = build_inference_adapter(paths.default_model_file, settings.ai_assistant_enabled)
         if settings.session_persistence_enabled:
             status.session_persistence = (
-                "Session persistence: allowed by configuration; off until the operator opts in on screen "
-                f"(retention {settings.session_retention_days} days).")
+                "Session persistence: allowed by configuration; off until consent is given in the startup prompt "
+                f"of the interactive app (retention {settings.session_retention_days} days). Headless commands "
+                "never prompt and never save.")
         services = cls(paths, settings, gate, conn, repository, engine, inference, status)
         services._housekeep_sessions()
         return services
 
     def close(self) -> None:
         try:
-            self.disable_session_persistence()
+            self.disable_session_persistence(record=False)
             self.inference.shutdown()
         finally:
             if self.conn is not None:

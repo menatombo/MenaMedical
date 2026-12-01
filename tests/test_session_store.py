@@ -67,8 +67,9 @@ class DefaultOffTests(Base):
         self.assertIsNone(self.svc.session_store)
         self.assertFalse(self.path.exists())
         self.assertIn("off", self.svc.status.session_persistence)
-        with self.assertRaises(SessionStoreError):
-            self.svc.enable_session_persistence()
+        self.assertFalse(self.svc.consent_required)  # config disables it: no prompt
+        self.svc.accept_persistence_consent()  # cannot enable what the config disables
+        self.assertIsNone(self.svc.session_store)
         self.assertFalse(self.path.exists())
 
     def test_open_without_create_never_creates(self):
@@ -105,8 +106,9 @@ class OptInTests(unittest.TestCase):
                 self.assertTrue(svc.session_persistence_allowed)
                 self.assertIsNone(svc.session_store)  # allowed is not enabled
                 self.assertFalse(svc.paths.session_database_file.exists())
-                self.assertIn("opts in", svc.status.session_persistence)
-                msg = svc.enable_session_persistence()
+                self.assertIn("startup prompt", svc.status.session_persistence)
+                self.assertTrue(svc.consent_required)
+                msg = svc.accept_persistence_consent()
                 self.assertIn("3 days", msg)
                 self.assertTrue(svc.paths.session_database_file.exists())
                 self.assertEqual(svc.paths.session_database_file.name, "sessions.sqlite3")
@@ -213,7 +215,9 @@ class DuplicateAndOrderingTests(Base):
             store._conn.execute("UPDATE session_events SET payload = x'00' WHERE session_id = ?", (sid,))
 
     def test_hash_chain_detects_tampering_and_truncation(self):
+        base = self.path
         for tamper in ("payload", "truncate", "reorder", "snapshot"):
+            self.path = base.with_name(f"sessions-{tamper}.sqlite3")  # fresh store per case
             store = self.open()
             s = self.escalated()
             store.save(s)
@@ -232,7 +236,10 @@ class DuplicateAndOrderingTests(Base):
             res = store.load(s.session_id)
             self.assertEqual(res.status, LOAD_CORRUPT, tamper)
             self.assertIsNone(res.state)
-            store.delete_all()
+            store.close()
+            # a store whose append-only/in-order safeguards were removed is refused on reopen
+            with self.assertRaises(SessionStoreCorruptError):
+                self.open(create=False)
 
 
 class InterruptionTests(Base):
@@ -326,6 +333,20 @@ class CorruptAndIncompatibleTests(Base):
             self.open(create=False)
         self.assertEqual(file_sha(self.path), digest)
 
+    def test_older_format_store_reported_incompatible_not_damaged(self):
+        # A store shaped like format 1 (no lifecycle_notes table) must be reported as
+        # written by another version, and left untouched.
+        store = self.open()
+        store.save(self.escalated())
+        store._conn.execute("DROP TABLE lifecycle_notes")
+        store._conn.execute("UPDATE store_meta SET value = '1' WHERE key = 'store_format'")
+        store.close()
+        digest = file_sha(self.path)
+        with self.assertRaises(SessionStoreIncompatibleError) as ctx:
+            self.open(create=False)
+        self.assertIn("storage format 1", str(ctx.exception))
+        self.assertEqual(file_sha(self.path), digest)
+
     def test_codec_mismatch_blocked(self):
         self.open().close()
 
@@ -388,10 +409,25 @@ class ProtocolMismatchTests(Base):
         store = self.open()
         s = self.escalated()
         store.save(s)
-        store._conn.execute("UPDATE sessions SET pathway_version = '9.9.9-synthetic'")
+        store._definition_hash = lambda pathway_id, version: None  # version no longer shipped
         res = store.load(s.session_id)
         self.assertEqual(res.status, LOAD_BLOCKED)
         self.assertIsNone(res.state)
+        self.assertIn("escalation_triggered", [ev["action"] for ev in res.events])
+
+    def test_edited_summary_row_is_corrupt_not_trusted(self):
+        # Summary columns are not hash-covered; edits must never hide an escalation.
+        store = self.open()
+        s = self.escalated()
+        store.save(s)
+        for sql in ("UPDATE sessions SET pathway_version = '9.9.9-synthetic'", "UPDATE sessions SET escalated = 0"):
+            store._conn.execute("DROP TRIGGER IF EXISTS trg_session_events_append_only")
+            store.save(s)
+            store._conn.execute(sql)
+            res = store.load(s.session_id)
+            self.assertEqual(res.status, LOAD_CORRUPT, sql)
+            self.assertIsNone(res.state)
+            store._conn.execute("DELETE FROM sessions")
 
 
 class DeletionAndRetentionTests(Base):

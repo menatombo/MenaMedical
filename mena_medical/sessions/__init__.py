@@ -1,7 +1,8 @@
 """Optional, opt-in local session persistence (off by default).
 
 See ``docs/SESSION_PERSISTENCE.md``. Sessions are kept only in memory unless
-persistence is enabled in config *and* the operator opts in on screen.
+persistence is enabled in config *and* the operator accepts the startup consent
+prompt for that run (decline is the default).
 """
 
 from .codec import NULL_CODEC, NullCodec, SessionCodec  # noqa: F401

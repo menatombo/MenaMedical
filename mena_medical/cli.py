@@ -18,6 +18,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="Build the GUI off-screen, open one topic, one search and one synthetic "
                              "test assessment, then exit.")
     parser.add_argument("--status", action="store_true", help="Print startup status and exit (no GUI).")
+    # --status and --smoke-test are non-interactive: they never show the startup
+    # consent prompt and never enable session saving, whatever the config says.
     args = parser.parse_args(argv)
 
     paths = AppPaths.discover(data_dir=args.data_dir)
@@ -39,7 +41,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             obs = run_smoke_test(services)
             assessment = obs["assessment"]
             ok = (len(obs["tiles"]) == 9 and "SYNTHETIC TEST FIXTURE" in str(obs["topic_text"])
-                  and obs["final_view"] == "home" and assessment["ok"])
+                  and obs["final_view"] == "home" and assessment["ok"]
+                  and not obs["consent_prompted"] and not obs["session_store_open"])
             print(f"GUI smoke test: {'PASS' if ok else 'FAIL'}")
             print(f"  tiles: {', '.join(obs['tiles'])}")
             print(f"  columns at 500px / 1200px: {obs['columns_at_500px']} / {obs['columns_at_1200px']}")
@@ -55,6 +58,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                   f"{'yes' if assessment.get('acknowledged_still_active') else 'no'}")
             print(f"  audited correction: outcome={corr.get('outcome')}, now at {corr.get('node')}, "
                   f"escalated={'yes' if corr.get('escalated') else 'no'}")
+            print(f"  startup consent prompt shown: {'yes' if obs['consent_prompted'] else 'no'} (headless runs "
+                  f"never prompt); session saving active: {'yes' if obs['session_store_open'] else 'no'}")
             print(f"  {obs['status']}")
             print(f"  {services.status.session_persistence}")
             print(f"  {obs['ai']}")

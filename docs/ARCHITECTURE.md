@@ -30,7 +30,8 @@ architecture as implemented and the decisions taken to implement it.
 | Assessment engine | `mena_medical/assessment/` | `definition.py` (parser/validator/predicates), `engine.py` (state machine, escalation, audit). |
 | Inference boundary | `mena_medical/inference/` | `InferenceAdapter`, `UnavailableInferenceAdapter`, read-only model file inspection. |
 | Services | `mena_medical/services.py` | Wires everything; degradation order; `StatusReport` for the UI. |
-| UI | `mena_medical/ui/app.py` | Home screen, topic views, search results, banners and indicators. Reads only through services. |
+| UI | `mena_medical/ui/app.py` | Home screen, topic views, search results, banners and indicators. Reads only through services. The content area scrolls, and the focused widget is scrolled into view, so long screens stay keyboard reachable at any window size or font scale. |
+| Startup consent | `mena_medical/ui/consent.py` | Modal, keyboard-accessible consent prompt for optional session saving, shown only by the interactive app when the config allows persistence. Decline is the default. |
 | Assessment UI | `mena_medical/ui/assessment_view.py` | Synthetic test assessment screens: pathway picker, question/answer controls (incl. not-sure/unknown), escalation banner, missing information, terminal and blocked-content views, reset/restart and reassessment. Changes state only via engine APIs; no inference. |
 
 ```mermaid
@@ -119,13 +120,14 @@ flowchart TB
   cleared only when its predicate is FALSE (not UNKNOWN), and only if its own
   clearance policy allows it (below).
 * Per-condition clearance policy (never a global or user-facing setting).
-  Each escalation may declare `clearance`:
+  Each escalation **must** declare `clearance` explicitly:
   `auto_on_correction` (a correction of an erroneous input may clear it once
   its condition is FALSE) or `not_auto_clearable` (no correction or resolution
-  ever clears it; it stays for the session). If `clearance` is omitted it
-  defaults to `auto_on_correction` **only for synthetic test content** and to
-  `not_auto_clearable` for anything else. This is a recorded decision: real
-  protocols will need clinically validated clearance policies. An escalation
+  ever clears it; it stays for the session). There is no implicit default: a
+  condition without `clearance` rejects the whole pathway, the knowledge
+  package fails to load and assessments are switched off (fail closed). Every
+  fictional condition in the shipped fixtures declares it. Real protocols
+  will need clinically validated clearance policies. An escalation
   may also declare `dismissal`: `not_permitted` (default) or
   `protocol_defined`; the latter is accepted for synthetic content only. The
   synthetic houseplant pathway includes `esc_soggy`, a not-auto-clearable test
@@ -350,13 +352,19 @@ stateDiagram-v2
 * Separate SQLite file `<data dir>/sessions.sqlite3` (the data folder is
   gitignored), never the knowledge database. Package `mena_medical/sessions/`.
 * Session-only by default. Persistence needs **both**
-  `"session_persistence_enabled": true` in config **and** an on-screen opt-in
-  for the current run (picker → "Save test sessions on this computer…" →
-  confirmation). Until then no file is created. Retention is bounded:
-  `session_retention_days` (default 7, maximum 30), fixed from creation;
-  expired sessions are purged whenever the store opens, including at startup
-  when persistence has since been disabled.
-* Schema (`store_format` 1): `store_meta` (format, codec, created);
+  `"session_persistence_enabled": true` in config **and** consent in the
+  startup prompt of the interactive app (`ui/consent.py`), for that run only.
+  Decline is the default (initial focus, Escape, window close) and keeps the
+  run memory-only. There is no in-session opt-in. The decision is a lifecycle
+  note without personal data (`AppServices.lifecycle_notes`; accepted consent
+  is also stored in `lifecycle_notes`). `--status` and `--smoke-test` never
+  prompt and never save. Until consent no file is created. Retention
+  (approved): `session_retention_days`, default 7, maximum 30, out-of-range
+  values rejected in favour of the default; fixed from creation; expired
+  sessions and notes are purged whenever the store opens, including at
+  startup when persistence has since been disabled.
+* Schema (`store_format` 2): `store_meta` (format, codec, created);
+  `lifecycle_notes` (consent decisions);
   `sessions` (session id, pathway id and version, stored pathway definition
   hash, content class, state format, lifecycle, escalated flag, created /
   updated / expires timestamps, event count, head hash, codec, snapshot and
@@ -376,8 +384,12 @@ stateDiagram-v2
   hash differs from the loaded pathway version: events are shown read-only and
   the session is never re-evaluated against other content); `blocked` (the
   version is unavailable, or the session or codec format is unknown);
-  `corrupt` (integrity failure). A damaged store file or a newer storage
-  format is reported and left untouched.
+  `corrupt` (integrity failure, including a summary row that disagrees with
+  the verified snapshot). A damaged store file, a store whose schema or
+  triggers differ from this format, or a newer storage format is reported and
+  left untouched. Stores are created atomically (temporary file moved into
+  place only if none exists), so concurrent instances never see a partial
+  store.
 * Codec seam: every stored payload passes through a `SessionCodec`. The only
   codec is `NullCodec` (`none-synthetic-dev`), which provides no
   confidentiality and is refused for non-synthetic content. See

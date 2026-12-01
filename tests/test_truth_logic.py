@@ -154,7 +154,8 @@ class ConservativeBranchingTests(unittest.TestCase):
     def _esc(self, on_unknown):
         return {"id": "esc_x", "priority": 1, "when": {"op": "not", "of": [{"op": "eq", "question": "q_b",
                                                                                "value": False}]},
-                "target": "c_x", "reason": "[SYNTHETIC] test escalation", "on_unknown": on_unknown}
+                "target": "c_x", "reason": "[SYNTHETIC] test escalation", "on_unknown": on_unknown,
+                "clearance": "auto_on_correction"}
 
     def test_escalation_on_unknown_escalate(self):
         p = pathway_with(EQ_X, escalation=self._esc("escalate"))

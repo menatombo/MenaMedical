@@ -3,7 +3,8 @@
 **Status: APPROVED by the technical lead and implemented for the synthetic
 development prototype. Off by default.** Sessions exist only in memory and end
 when the app closes unless persistence is enabled in the configuration **and**
-the operator opts in on screen for the current run.
+the operator accepts the consent prompt shown when the app starts, for that
+run only. Approved retention: 7 days by default, 30 days at most.
 
 Scope: the offline Windows development prototype with synthetic, fictional
 content only. This is not medical guidance and makes no claim of clinical
@@ -13,24 +14,43 @@ Constraints kept: local only; no cloud storage, telemetry, remote sync or
 network access; no new third-party dependencies (Python standard library
 `sqlite3`, `json`, `hashlib` only); no custom cryptography.
 
-Code: `mena_medical/sessions/` (`store.py`, `codec.py`). Tests:
-`tests/test_session_store.py`, `tests/test_ui_sessions.py`.
+Code: `mena_medical/sessions/` (`store.py`, `codec.py`),
+`mena_medical/ui/consent.py`. Tests: `tests/test_session_store.py`,
+`tests/test_ui_sessions.py`, `tests/test_startup_consent.py`,
+`tests/test_qa_session_store.py`.
 
 ---
 
-## 1. Opt-in and defaults
+## 1. Consent at startup and defaults
 
 * Config: `"session_persistence_enabled": false` (default; the shipped
-  `config/settings.json` does not enable it). Setting it to `true` in
-  `config/settings.local.json` only *allows* persistence.
-* UI: the test pathway picker then shows "Save test sessions on this
-  computer…". A confirmation screen explains what is stored, that the file is
-  not encrypted in this prototype, the retention period, how to delete, that
-  deletion is not guaranteed physical erasure, and that actions are recorded
-  as an unauthenticated local operator. Nothing is written before the operator
-  confirms. The opt-in lasts for the current run only; "Stop saving for this
-  run" closes the store.
-* Without both steps no session file is created.
+  `config/settings.json` states it explicitly). Setting it to `true` in
+  `config/settings.local.json` only *allows* persistence. If the config does
+  not allow it, no prompt is shown and nothing is ever saved.
+* Startup consent prompt (interactive app only): when the config allows
+  persistence, a modal dialog appears at launch. It carries the development
+  and fictional-content warnings and explains where the file is stored
+  (`sessions.sqlite3` in the local data folder, nothing sent anywhere), the
+  retention period, how to delete one or all saved sessions, that deletion is
+  not guaranteed physical erasure, that the file is not encrypted in this
+  prototype, that the choice applies to this run only, and that actions are
+  recorded as an unauthenticated local operator.
+* **Decline is the default**: it has the initial keyboard focus and comes
+  first in the Tab order; Escape and closing the window both decline. Tab
+  moves to "Allow saving for this run"; Enter or Space activates the focused
+  button. Declining keeps the run memory-only and writes nothing to disk.
+* Consent applies to the current run only and is never remembered. There is
+  no in-session opt-in; the picker shows the saving status. "Stop saving for
+  this run" closes the store; saving can be turned on again only by
+  restarting the app and accepting the prompt.
+* The decision is recorded as a lifecycle note without personal data
+  (`kind`, `mechanism`, UTC time): `persistence_consent_accepted` (also
+  written to the store, in a `lifecycle_notes` table with the same bounded
+  retention as sessions), `persistence_consent_declined` (kept in memory only,
+  because declining writes nothing) and `persistence_stopped`.
+* Headless paths are non-interactive and never save: `--status` and
+  `--smoke-test` never show the prompt, whatever the config says (the smoke
+  test reports "startup consent prompt shown: no").
 * `--status` prints the current persistence state.
 
 ## 2. Storage format and schema
@@ -43,7 +63,7 @@ different retention and protection rules.
 
 ```sql
 CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
--- 'store_format' = '1', 'codec' = 'none-synthetic-dev', 'created_at'
+-- 'store_format' = '2', 'codec' = 'none-synthetic-dev', 'created_at'
 
 CREATE TABLE sessions (
     session_id, pathway_id, pathway_version,
@@ -64,6 +84,11 @@ CREATE TABLE session_events (
     payload);                     -- one audit event, through the codec
 -- Triggers: events are append-only (no UPDATE) and must be appended as
 -- exactly MAX(seq)+1 (no gaps, duplicates or reordering).
+
+CREATE TABLE lifecycle_notes (     -- consent decisions; no personal data
+    note_id, kind,                 -- 'persistence_consent_accepted' | 'persistence_stopped'
+    mechanism,                     -- 'startup_prompt' | 'operator_stop'
+    recorded_at, expires_at);      -- same bounded retention as sessions
 ```
 
 * Stored per session: session id, protocol (pathway) id and version, the
@@ -71,7 +96,10 @@ CREATE TABLE session_events (
   original answers, corrections, acknowledgments, escalation history,
   lifecycle state and the storage schema version.
 * On load the escalation state is always rebuilt and checked by
-  `AssessmentEngine.restore()`; the stored flag is only used for listings.
+  `AssessmentEngine.restore()`; the stored flag is only used for listings,
+  and a summary row (pathway, version, lifecycle, escalated flag) that
+  disagrees with the verified snapshot makes the session `corrupt`, so a
+  damaged row can never hide an escalation.
 * The hash chain detects truncated, reordered, duplicated or edited events and
   accidental corruption. It is an integrity check, not protection against
   someone who can rewrite the whole file.
@@ -79,8 +107,10 @@ CREATE TABLE session_events (
 
 ## 3. Versioning and protocol changes
 
-* `store_format` versions the file. A different (newer) format is reported and
-  the file is left untouched; this build never downgrades or migrates it.
+* `store_format` versions the file (format 2 added `lifecycle_notes`; no
+  format-1 stores were ever released outside development). A different format
+  is reported and the file is left untouched; this build never downgrades or
+  migrates it.
 * `state_format` versions the serialised state. A session in another format is
   **blocked** (shown read-only where its events can be decoded).
 * `definition_sha256` ties the session to the exact pathway text. If the same
@@ -112,16 +142,36 @@ CREATE TABLE session_events (
   writer process in the middle of a transaction and verify that the store
   reopens, passes `integrity_check`, and returns the last committed session.
 * Damaged files are never repaired or deleted automatically. On open the
-  store runs `quick_check` read-only; a damaged file, a non-session SQLite
-  file, or an unknown format is reported and left byte-for-byte untouched.
+  store runs `quick_check` read-only and compares the schema (tables and the
+  append-only / in-order triggers) with the exact schema of this format; a
+  damaged file, a non-session SQLite file, a store whose safeguards were
+  removed, or an unknown format is reported and left byte-for-byte untouched.
+  Undecodable text in a damaged file is treated the same way.
+* Creation is atomic: a complete store is built in a temporary file beside
+  the target and moved into place only if no store exists yet (never
+  overwriting). A second app instance therefore never sees a half-created
+  store. Two instances may use one store; SQLite's write lock serialises
+  saves, a busy store makes the save fail cleanly (the session continues in
+  memory), and a stale or divergent writer can never shorten or rewrite a
+  stored history.
+* A zero-byte or foreign file at the store path is refused, not
+  overwritten.
 
 ## 5. Deletion and retention
 
-* Retention is bounded: `session_retention_days` (default 7, maximum 30;
-  out-of-range values fall back to 7). The expiry is fixed when a session is
-  first saved; later activity does not extend it. Expired sessions are purged
-  whenever the store opens, including at app start even if persistence has
-  since been disabled in config. There is no indefinite retention.
+* Retention is bounded and **approved by the technical lead: 7 days by
+  default, 30 days at most** (`session_retention_days`, recorded in the
+  shipped `config/settings.json` and in `mena_medical/config.py`). Values
+  outside 1–30, and anything that is not a whole number (text, decimals,
+  booleans, lists, infinity), are rejected with a startup notice and the
+  7-day default is used. The expiry is fixed when a session is first saved;
+  later activity does not extend it. Expired sessions and lifecycle notes are
+  purged whenever the store opens, including at app start even if persistence
+  has since been disabled in config. Rows whose dates are unreadable, or whose
+  expiry lies more than the maximum after creation (for example a damaged
+  date), are treated as expired, so damage can never extend retention. There
+  is no indefinite retention.
+* "Delete all saved sessions" also removes the lifecycle notes.
 * "Saved test sessions…" lists sessions (pathway, lifecycle, an
   "ESCALATION RECORDED" marker, last saved and expiry times in UTC) with
   Resume and Delete. "Delete all saved sessions…" is also offered. Both ask for

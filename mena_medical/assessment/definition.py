@@ -30,8 +30,12 @@ _QUESTION_KEYS = {"id", "type", "prompt", "answer_type", "options", "allow_unkno
 _TERMINAL_KEYS = {"id", "type", "prompt", "critical", "protocol_ids"}
 _OPTION_KEYS = {"value", "label"}
 _TRANSITION_KEYS = {"from", "priority", "when", "to"}
-_ESCALATION_KEYS = {"id", "priority", "when", "target", "reason", "on_unknown"}
-_ESCALATION_OPTIONAL = {"clearance", "dismissal"}
+# ``clearance`` is required: every condition must declare its own clearance
+# policy explicitly; there is no implicit default and a missing value rejects
+# the whole pathway (fail closed). ``dismissal`` is optional and defaults to the
+# conservative "not_permitted".
+_ESCALATION_KEYS = {"id", "priority", "when", "target", "reason", "on_unknown", "clearance"}
+_ESCALATION_OPTIONAL = {"dismissal"}
 
 
 # ---------------------------------------------------------------------------
@@ -156,13 +160,6 @@ CLEARANCE_POLICIES = (CLEARANCE_AUTO, CLEARANCE_NOT_AUTO)
 DISMISSAL_NOT_PERMITTED = "not_permitted"
 DISMISSAL_PROTOCOL = "protocol_defined"
 DISMISSAL_POLICIES = (DISMISSAL_NOT_PERMITTED, DISMISSAL_PROTOCOL)
-
-
-def default_clearance(is_synthetic: bool) -> str:
-    """Recorded decision: an omitted ``clearance`` defaults to auto_on_correction
-    only for synthetic test content; any non-synthetic pathway defaults to the
-    conservative not_auto_clearable."""
-    return CLEARANCE_AUTO if is_synthetic is True else CLEARANCE_NOT_AUTO
 
 
 # ---------------------------------------------------------------------------
@@ -532,12 +529,16 @@ def parse_pathway(raw: Any) -> Pathway:
     esc_ids, esc_prios = set(), set()
     for i, re_ in enumerate(raw["escalations"]):
         where = f"escalations[{i}]"
+        if isinstance(re_, dict) and "clearance" not in re_:
+            problems.add(f"{where}: clearance is required and must be declared explicitly as one of "
+                         f"{CLEARANCE_POLICIES} (there is no default).")
+            continue
         if (not isinstance(re_, dict) or not _ESCALATION_KEYS <= set(re_)
                 or set(re_) - _ESCALATION_KEYS - _ESCALATION_OPTIONAL):
             problems.add(f"{where}: needs exactly {sorted(_ESCALATION_KEYS)} plus optional "
                          f"{sorted(_ESCALATION_OPTIONAL)}.")
             continue
-        clearance = re_.get("clearance", default_clearance(raw.get("is_synthetic")))
+        clearance = re_["clearance"]
         if _key(clearance) not in CLEARANCE_POLICIES:
             problems.add(f"{where}: clearance must be one of {CLEARANCE_POLICIES}.")
             continue
