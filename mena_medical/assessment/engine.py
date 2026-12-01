@@ -228,6 +228,9 @@ class Evaluation:
     content_status: str = CONTENT_ACTIVE
     content_notice: Optional[str] = None
     prior_session_escalations: Tuple[str, ...] = ()
+    pathway_title: str = ""
+    answer_min: Optional[int] = None
+    answer_max: Optional[int] = None
 
 
 # ---------------------------------------------------------------------------
@@ -615,7 +618,7 @@ class AssessmentEngine:
                 pathway.pathway_id, pathway.version, node.node_id, node.node_type, notice, None, (), False,
                 state.status, state.escalated, reasons, node.critical, (), (), actions, (), pathway.is_synthetic,
                 "Progression is blocked because this content is no longer current.", st.state, notice,
-                tuple(prior))
+                tuple(prior), pathway.title)
         missing = [q for q in state.path if state.answers.get(q) == UNKNOWN]
         for ev in state.audit:
             if ev["action"] == "transition_unresolved":
@@ -641,4 +644,5 @@ class AssessmentEngine:
             pathway.pathway_id, pathway.version, node.node_id, node.node_type, node.prompt, node.answer_type,
             tuple((o.value, o.label) for o in node.options), node.allow_unknown, state.status, state.escalated,
             reasons, node.critical, tuple(dict.fromkeys(missing)), unresolved, tuple(actions), node.protocol_ids,
-            pathway.is_synthetic, notice, CONTENT_ACTIVE, None, tuple(prior))
+            pathway.is_synthetic, notice, CONTENT_ACTIVE, None, tuple(prior), pathway.title,
+            node.minimum, node.maximum)

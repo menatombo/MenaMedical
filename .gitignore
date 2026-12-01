@@ -104,7 +104,7 @@ desktop.ini
 !licenses/**
 Mena_Medical_Grant_Proposal.pdf
 
-# ---- Appended 2026-11-30 by initial implementation (see docs/BUILD_CHECKPOINT.md) ----
+# ---- Appended 2026-11-30: runtime data, model documentation, download temporaries ----
 # Writable runtime data: generated SQLite dev database (default <app root>/data, relocatable)
 data/
 # Models: keep manifest, checksums and inventory trackable; weights and clones stay ignored
@@ -119,14 +119,35 @@ models/*
 *.aria2
 .huggingface/
 .cache/
-docs/ARCHITECTURE.md
 docs/BUILD_CHECKPOINT.md
-docs/CLINICAL_CONTENT_GOVERNANCE.md
 docs/IMPLEMENTATION_ROADMAP.md
-docs/LOCAL_SETUP.md
 docs/MANUAL_SMOKE_TEST.md
-docs/ROADMAP.md
-docs/SECURITY_AND_FAILURE_MODES.md
-.gitignore
-models/MODEL_INVENTORY.md
-models/MODEL_MANIFEST.md
+
+# ---- Private engineering material (never publish) ----
+# Internal checkpoints, logs and handoffs (docs/BUILD_CHECKPOINT.md, docs/IMPLEMENTATION_ROADMAP.md
+# and docs/MANUAL_SMOKE_TEST.md are listed above)
+docs/IMPLEMENTATION_LOG.md
+docs/ENGINEERING_HANDOFF.md
+docs/private/
+docs/private/**
+docs/internal/
+docs/internal/**
+*.private.md
+*.private.txt
+# Implementation orders, assignments, agent prompts and operating instructions
+*ASSIGNMENT*.md
+*Assignment*.md
+*assignment*.md
+*_ORDER*.md
+*PROMPT*.md
+*PROMPT*.txt
+*prompt*.md
+*prompt*.txt
+*OPERATING_INSTRUCTIONS*
+*AGENT_INSTRUCTIONS*
+AGENTS.md
+# Conversation transcripts and private development notes
+*transcript*
+*TRANSCRIPT*
+NOTES*.md
+*_NOTES.md

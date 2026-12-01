@@ -190,6 +190,11 @@ class ContentRepository:
             " ORDER BY p.pathway_id, p.version", params).fetchall()
         return [(r["pathway_id"], r["version"], r["title"]) for r in rows]
 
+    def list_current_pathways(self) -> List[Tuple[str, str, str]]:
+        """Pathways that may start a new session: gate-filtered and ``active``
+        (not withdrawn, part of the active release)."""
+        return [p for p in self.list_pathways() if self.pathway_status(p[0], p[1]).state == CONTENT_ACTIVE]
+
     def _active_release_id(self) -> Optional[str]:
         if not self.gate.is_synthetic:
             return self.gate.clinical_release_id

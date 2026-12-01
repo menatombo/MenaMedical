@@ -50,6 +50,8 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertEqual(obs["columns_at_500px"], 2)
         self.assertEqual(obs["columns_at_1200px"], 5)
         self.assertEqual(obs["final_view"], "home")
+        self.assertTrue(obs["assessment"]["ok"], obs["assessment"])
+        self.assertEqual(obs["assessment"]["steps"], ["q_power", "q_beeps", "c_end", "q_power"])
 
     def test_ui_survives_missing_reference_content(self):
         import shutil

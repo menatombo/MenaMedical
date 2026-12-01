@@ -15,6 +15,7 @@ from typing import Dict, List, Optional
 
 from ..errors import MenaMedicalError
 from ..services import AppServices
+from .assessment_view import AssessmentScreen
 
 # Navigation structure only (titles, no content). Used for the tile grid even
 # if the knowledge database is unavailable, so the layout never disappears.
@@ -43,6 +44,7 @@ class MenaMedicalApp:
         self.tile_buttons: List[ttk.Button] = []
         self.last_results = []
         self._grid_columns = 0
+        self.assessment = AssessmentScreen(self)
 
         root.title(f"{services.app_name} \u2014 development build {services.app_version}")
         root.minsize(640, 480)
@@ -120,11 +122,21 @@ class MenaMedicalApp:
             "<Control-equal>": lambda e: self.change_scale(0.1),
             "<Control-minus>": lambda e: self.change_scale(-0.1),
             "<Control-0>": lambda e: self.change_scale(None),
+            "<Control-t>": lambda e: self.show_assessments(),
+            "<Control-r>": lambda e: self._reset_assessment(),
         }
         for sequence, handler in self.key_bindings.items():
             r.bind(sequence, handler)
         # ttk buttons activate with Space by default; also allow Enter.
         r.bind_class("TButton", "<Return>", lambda e: e.widget.invoke())
+
+    # -- assessment --------------------------------------------------------------
+    def show_assessments(self) -> None:
+        self.assessment.show_picker()
+
+    def _reset_assessment(self) -> None:
+        if self.current_view == "assessment" and self.assessment.state is not None:
+            self.assessment.reset()
 
     # -- helpers -----------------------------------------------------------------
     def change_scale(self, delta: Optional[float]) -> None:
@@ -165,6 +177,13 @@ class MenaMedicalApp:
         ttk.Button(search_row, text="Search", style="Nav.TButton",
                    command=lambda: self.run_search(self.search_var.get())).pack(side="left", padx=(8, 0))
 
+        assess_row = ttk.Frame(self.body)
+        assess_row.pack(side="top", fill="x", pady=(0, 8))
+        self.assessment_button = ttk.Button(assess_row, text="Synthetic test assessment (Ctrl+T)",
+                                            style="Nav.TButton", command=self.show_assessments)
+        self.assessment_button.pack(side="left")
+        ttk.Label(assess_row, text="  fictional robot / houseplant pathways for testing the engine — "
+                                   "not a medical assessment", style="Small.TLabel").pack(side="left")
         ttk.Label(self.body, text="Emergency topics", style="Heading.TLabel").pack(side="top", anchor="w")
         ttk.Label(self.body, text="Navigation placeholders. Each topic currently opens fictional test content.",
                   style="Small.TLabel").pack(side="top", anchor="w", pady=(0, 6))
@@ -291,6 +310,34 @@ def run_app(services: AppServices) -> None:
     root.mainloop()
 
 
+def _smoke_assessment(app: "MenaMedicalApp") -> Dict[str, object]:
+    """Drive one synthetic assessment through the UI: answer, escalate, reset."""
+    a = app.assessment
+    steps: List[str] = []
+    app.show_assessments()
+    pathways = a.current_pathways()
+    robot = next((p for p in pathways if p[0] == "synthetic.robot_maintenance"), None)
+    if robot is None:
+        return {"ok": False, "steps": ["robot pathway unavailable"]}
+    a.start(robot[0], robot[1])
+    steps.append(a.evaluation.current_node)
+    a.choose("on")
+    a.submit()
+    steps.append(a.evaluation.current_node)
+    a.choose(16)
+    a.submit()
+    steps.append(a.evaluation.current_node)
+    text = a.visible_text()
+    escalated = bool(a.evaluation.escalated and a.escalation_label is not None)
+    warnings = DEV_BANNER in text and CONTENT_LABEL in text
+    a.reset()
+    steps.append(a.evaluation.current_node)
+    ok = (steps == ["q_power", "q_beeps", "c_end", "q_power"] and escalated and warnings
+          and not a.evaluation.escalated)
+    app.show_home()
+    return {"ok": ok, "steps": steps, "escalation_banner": escalated, "warnings_visible": warnings}
+
+
 def run_smoke_test(services: AppServices) -> Dict[str, object]:
     """Build the window, open a topic and a search, then destroy everything.
     Returns observations; raises on failure. Used by tests and --smoke-test."""
@@ -314,6 +361,7 @@ def run_smoke_test(services: AppServices) -> Dict[str, object]:
         obs["topic_text"] = app.topic_text.get("1.0", "end")
         app.run_search("amber")
         obs["search_results"] = [r.title for r in app.last_results]
+        obs["assessment"] = _smoke_assessment(app)
         app.show_home()
         root.update_idletasks()
         obs["final_view"] = app.current_view
