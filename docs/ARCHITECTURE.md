@@ -125,17 +125,50 @@ state = engine.restore(saved_dict)                            # full structural 
 state = engine.start(workflow_id, content_version)
 state = engine.submit(state, question_id, answer)            # current question only
 state = engine.reassess(state, {question_id: answer, ...})   # situation changed
-state = engine.correct(state, question_id, answer, reason, actor)  # audited
+state = engine.correct(state, question_id, answer, reason, actor)  # low-level audited primitive (never clears)
+result = engine.request_correction(state, question_id, answer_or_RETRACT, reason, actor)  # audited workflow
+state = result.state   # result.outcome: applied | blocked | failed; still_active / resolved / newly_triggered
 state = engine.clear_escalation(state, escalation_id, reason, actor)  # audited, refused while condition holds
 state = engine.reset(state)                                   # new session, prior escalations recorded
 state = engine.restart_on_current(state)                      # superseded content: new session on current version
 engine.invalidate(pathway_id=None, version=None)              # drop cached definitions
-ev = engine.evaluate(state)  # node, prompt, options, status, escalated, reasons, missing info, allowed actions, protocol ids
+ev = engine.evaluate(state)  # node, prompt, options, status, escalated, reasons, missing info, allowed actions,
+                             # protocol ids, findings (("terminal", node_id) / ("escalation", escalation_id))
+links = repository.resolve_finding_references(pathway_id, version, kind, finding_id, declared_ids)
 ```
 
+* Audited correction workflow (`request_correction`): input problems (no
+  reason or actor, a question never answered, an invalid or unchanged answer)
+  raise and record nothing. Otherwise the original answer and escalation
+  events are left untouched and a separate `correct` event (timestamp,
+  reason, actor, prior and new value) is appended, followed by a
+  `correction_reevaluated` summary. The engine re-evaluates every active
+  escalation: it resolves one (`escalation_resolved`, basis `false`) only if
+  its condition refers to a corrected question **and** is now definitely
+  FALSE. TRUE or UNKNOWN conditions keep it active, so unknown, missing or
+  withdrawn (`RETRACT`) answers are never treated as negative findings, and
+  the session stays escalated while any active condition still requires it.
+  New conditions trigger as usual. The result must pass `restore()` as a
+  post-condition. If the content is not current, the outcome is `blocked`; if
+  anything raises during re-evaluation, the outcome is `failed`. In both
+  cases only a `correction_failed` event is appended and answers, position
+  and escalation state are exactly as before. A `retain` policy
+  (`AssessmentEngine(..., correction_policy="retain")`) disables
+  engine-side resolution, so only `clear_escalation` can remove a flag.
+* Reference navigation: `evaluate()` lists findings by stable id. The
+  repository resolves them offline through `assessment_reference_links`
+  (pathway, version, finding kind and id, reference id, protocol version) and
+  `protocol_references` (reference id + protocol version, release, source,
+  source revision), always inside the active content gate. Each link comes
+  back as `available` (with text), or as `missing`, `incompatible` (protocol
+  version or release mismatch), `withdrawn` or `unlinked` (the definition
+  names an id with no link row). Every status except `available` carries an
+  explicit message and no text. Nothing is generated or substituted.
+
 * Escalations are evaluated before ordinary transitions, take the highest
-  priority target, and are sticky: later answers, reassessment and
-  corrections never clear them. States are immutable from the caller's view
+  priority target, and are sticky: later answers, reassessment and the
+  low-level `correct` primitive never clear them; only the engine's audited
+  correction workflow (above) or `clear_escalation` can. States are immutable from the caller's view
   (each call returns a new state) and serialisable (`to_dict`).
 * Restoring saved state: `AssessmentState.from_dict` checks structure — exact
   key set, `state_format == 1`, 32-hex `session_id`, status, answer types
@@ -178,6 +211,19 @@ ev = engine.evaluate(state)  # node, prompt, options, status, escalated, reasons
   assessment module does not use the inference adapter. Keyboard: Tab/arrows
   move, number keys pick an option, Enter submits, Ctrl+R resets, Esc goes
   home.
+* Correction UI: "Correct a recorded answer…" opens a list of recorded
+  answers, then a form with the answer controls, a "withdraw this answer"
+  option and a required reason field (Enter submits). The UI calls only
+  `request_correction` and shows the engine's message and decision. It never
+  evaluates conditions, never calls `clear_escalation`, and never hides the
+  banner itself.
+* Reference UI: terminal and escalated screens list "Open reference …" buttons
+  for available links and visible warning lines for missing, incompatible,
+  withdrawn or unlinked ones. The reference view shows the reference id,
+  protocol version, release, source and source revision, keeps all warnings
+  and the escalation banner, and "Back to assessment" (Backspace) re-renders
+  the unchanged session state. The picker offers "Return to the current test
+  session" after Esc.
 
 ```mermaid
 stateDiagram-v2
@@ -188,6 +234,8 @@ stateDiagram-v2
   Complete --> Escalated: reassess / correct triggers escalation
   Escalated --> Escalated: submit / reassess / correct (flag stays)
   Escalated --> InProgress: clear_escalation (audited, condition resolved)
+  Escalated --> InProgress: request_correction (engine resolves every condition; audited)
+  Escalated --> Escalated: request_correction (another condition still true/unknown, or re-evaluation failed)
   InProgress --> [*]: reset (new session)
   Complete --> [*]: reset
   Escalated --> [*]: reset (prior escalation recorded)
@@ -203,7 +251,12 @@ stateDiagram-v2
   Schema v2 (`0002_search_support.sql`): `reference_search_text`,
   `app_metadata`. Schema v3 (`0003_withdrawal_safeguards.sql`):
   `pathway_withdrawals` and triggers that make withdrawal one-way for
-  pathways and records.
+  pathways and records. Schema v4 (`0004_reference_links.sql`):
+  `protocol_references` (versioned reference entries keyed by stable
+  `reference_id` + `protocol_version`, with release, source and source
+  revision; one-way withdrawal trigger) and `assessment_reference_links`
+  (finding to reference id and protocol version; deliberately no foreign key
+  to the entries, so missing references stay representable and are reported).
 * Migration files are split into statements with
   `sqlite3.complete_statement()` (SQLite's own tokenizer), so trigger bodies
   and semicolons inside string literals, quoted identifiers and comments are

@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   Start the local llama.cpp server for Mena Medical (localhost only).
 .DESCRIPTION

@@ -29,6 +29,9 @@ rules for later phases. "Tested" cites automated tests in `tests/`.
 | 22 | Withdrawn or superseded content in use | Session continues on withdrawn guidance | Status checked on every operation (fail closed); progression blocked; escalations preserved and shown; restart on current release or end session; withdrawal irreversible by trigger. Rules: CLINICAL_CONTENT_GOVERNANCE §5a. | `tests/test_content_lifecycle.py` |
 | 23 | Migration parsing | Statement split inside a literal or trigger corrupts schema | `sqlite3.complete_statement()` boundaries; incomplete trailing statement refused; one transaction per migration. | `tests/test_migration_splitter.py` |
 | 24 | Assessment UI bypassing the engine | UI advances, hides or clears escalations itself; AI influences steps | The assessment screens hold only states returned by engine calls and render only `evaluate()` output; no clear-escalation control; invalid input leaves state unchanged; only gated, current synthetic pathways can start; the module does not use the inference adapter. | `tests/test_ui_assessment.py` (static no-mutation check, engine spy, inference stub) |
+| 25 | Corrections used to dismiss escalations | A corrected (or unknown, missing, withdrawn) answer silently removes an escalation that another condition still requires; a failed re-evaluation leaves a half-applied state | Corrections go through `request_correction`. Original events are immutable and the correction is a separate audited event. Only the engine may resolve, and only an escalation whose condition refers to the corrected question and is definitely FALSE. TRUE or UNKNOWN keeps it, so other active conditions keep the session escalated. Withdrawn content blocks the correction. Any re-evaluation error records only `correction_failed`, with the state unchanged. Result is post-validated by `restore()`. The UI cannot clear escalations. | `tests/test_correction_workflow.py`, `tests/test_ui_correction_references.py`, `tests/test_acceptance.py` |
+| 26 | Wrong or fabricated reference shown for a finding | Display-string lookup picks the wrong entry; missing entries silently replaced | Links use stable ids and protocol versions, inside the content gate, offline. Missing, incompatible, withdrawn and unlinked references are explicit messages with no text. No generation or substitution. | `tests/test_reference_links.py`, `tests/test_ui_correction_references.py` |
+| 27 | Publishing private material | Private documents, personal identifiers or local paths published | Private names are excluded through the local exclude file, not the public ignore file. `scripts/publication_audit.py` lists the public set using the combined ignore rules and scans it. The publisher still has to inspect tracked files, staged content and history. | `tests/test_publication_privacy.py`, `docs/PUBLICATION_MANIFEST.md` |
 
 ## Residual risks and open items
 
@@ -41,3 +44,10 @@ rules for later phases. "Tested" cites automated tests in `tests/`.
   (contrast, screen readers); a manual procedure is in `LOCAL_SETUP.md` §7.
 * Security reporting contact and policy are not yet defined (README says to
   report privately).
+* Assessment sessions are not saved yet. Persistence (storage, retention,
+  local protection) is only proposed in `SESSION_PERSISTENCE_PROPOSAL.md`
+  and awaits approval.
+* Engine-side resolution of escalations after a correction is the default
+  policy; whether it should be allowed at all (versus requiring an attributed
+  `clear_escalation`) is a decision that clinical reviewers still need to
+  make.

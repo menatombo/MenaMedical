@@ -21,7 +21,14 @@ PUBLIC_DOCS = ["docs/ARCHITECTURE.md", "docs/ROADMAP.md", "docs/CLINICAL_CONTENT
                "docs/SECURITY_AND_FAILURE_MODES.md", "docs/LOCAL_SETUP.md", "models/MODEL_INVENTORY.md",
                "models/MODEL_MANIFEST.md"]
 PRIVATE_DOC_NAMES = ["BUILD_CHECKPOINT", "MANUAL_SMOKE_TEST", "IMPLEMENTATION_ROADMAP", "IMPLEMENTATION_LOG",
-                     "ENGINEERING_HANDOFF", "docs/private", ".private.", "BUILD_SCOPE", "Grant_Proposal"]
+                     "ENGINEERING_HANDOFF", "docs/private", ".private."]
+# Owner-designated private documents are named only in the ignored file
+# docs/private/private_paths.txt (and excluded via the local exclude file), so
+# this public test does not reveal their names.
+_PRIVATE_PATHS = REAL_ROOT / "docs" / "private" / "private_paths.txt"
+PRIVATE_PATHS = ([l.strip() for l in _PRIVATE_PATHS.read_text(encoding="utf-8").splitlines()
+                  if l.strip() and not l.startswith("#")] if _PRIVATE_PATHS.exists() else [])
+PRIVATE_DOC_NAMES += PRIVATE_PATHS
 # Generic markers of private material. Project-specific markers (names,
 # machine names, hardware, tooling) can be listed one regular expression per
 # line in the gitignored file docs/private/private_markers.txt; they are added
@@ -109,8 +116,10 @@ class PublicationHygiene(unittest.TestCase):
         lines = [l.strip() for l in path.read_text(encoding="utf-8").splitlines()]
         for required in ("docs/BUILD_CHECKPOINT.md", "docs/IMPLEMENTATION_ROADMAP.md", "docs/MANUAL_SMOKE_TEST.md",
                          "docs/IMPLEMENTATION_LOG.md", "docs/ENGINEERING_HANDOFF.md", "docs/private/",
-                         "MENA_MEDICAL_BUILD_SCOPE.md", "Mena_Medical_Grant_Proposal.pdf", "data/", "models/*"):
+                         "data/", "models/*"):
             self.assertIn(required, lines)
+        for private in PRIVATE_PATHS:  # must be excluded locally, not named in the public ignore file
+            self.assertNotIn(private, lines)
         for public in PUBLIC_DOCS + [".gitignore"]:
             self.assertNotIn(public, lines, f"{public} must not be ignored")
         for marker in PRIVATE_MARKERS[:4]:

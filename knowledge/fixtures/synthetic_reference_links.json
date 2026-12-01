@@ -1,0 +1,174 @@
+{
+  "fixture_format": 1,
+  "fixture_set": "mena-medical-synthetic-reference-links",
+  "content_class": "synthetic",
+  "is_synthetic": true,
+  "notice": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE. Fictional reference entries and links used only to test offline reference navigation from synthetic assessment findings. The link to 'synthetic.protocol.plant_unsure' deliberately has no reference entry, to exercise the explicit missing-reference message.",
+  "release_id": "synthetic-dev-0001",
+  "protocol_references": [
+    {
+      "reference_id": "synthetic.protocol.robot_off",
+      "protocol_version": "1.0.0-synthetic",
+      "title": "[SYNTHETIC] Pretend robot switched-off reference",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Fictional placeholder describing a pretend robot whose pretend power light is off. It exists only to test reference navigation from an assessment end point. Test keyword: copper-kettle.",
+      "source_revision": "synthetic-fixture-r1"
+    },
+    {
+      "reference_id": "synthetic.protocol.robot_oil",
+      "protocol_version": "1.0.0-synthetic",
+      "title": "[SYNTHETIC] Pretend robot oil refill reference",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Fictional placeholder about a pretend oil gauge. It exists only to test reference navigation. Test keyword: velvet-anchor.",
+      "source_revision": "synthetic-fixture-r1"
+    },
+    {
+      "reference_id": "synthetic.protocol.robot_end",
+      "protocol_version": "1.0.0-synthetic",
+      "title": "[SYNTHETIC] Pretend robot maintenance finished reference",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Fictional placeholder shown at the end of the pretend maintenance pathway. It is not a confirmation that anything is fine. Test keyword: paper-comet.",
+      "source_revision": "synthetic-fixture-r1"
+    },
+    {
+      "reference_id": "synthetic.protocol.robot_escalation",
+      "protocol_version": "1.0.0-synthetic",
+      "title": "[SYNTHETIC] Pretend robot escalation reference",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Fictional placeholder for the pretend robot critical test state. It contains no instructions of any kind. Test keyword: indigo-whistle.",
+      "source_revision": "synthetic-fixture-r1"
+    },
+    {
+      "reference_id": "synthetic.protocol.robot_glitter",
+      "protocol_version": "1.0.0-synthetic",
+      "title": "[SYNTHETIC] Pretend glitter smoke reference",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Fictional placeholder linked to the pretend glitter smoke test escalation. Test keyword: lemon-gear.",
+      "source_revision": "synthetic-fixture-r1"
+    },
+    {
+      "reference_id": "synthetic.protocol.robot_beeps",
+      "protocol_version": "1.0.0-synthetic",
+      "title": "[SYNTHETIC] Pretend beep count reference",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Fictional placeholder linked to the fifteen-or-more pretend beeps test escalation. Test keyword: marble-bell.",
+      "source_revision": "synthetic-fixture-r1"
+    },
+    {
+      "reference_id": "synthetic.protocol.plant_purple",
+      "protocol_version": "1.0.0-synthetic",
+      "title": "[SYNTHETIC] Pretend purple glow reference",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Fictional placeholder linked to the pretend purple glow test escalation. Test keyword: cobalt-fern.",
+      "source_revision": "synthetic-fixture-r1"
+    },
+    {
+      "reference_id": "synthetic.protocol.plant_water",
+      "protocol_version": "1.0.0-synthetic",
+      "title": "[SYNTHETIC] Pretend watering reference",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Fictional placeholder for the pretend watering end point. Test keyword: tin-cloud.",
+      "source_revision": "synthetic-fixture-r1"
+    },
+    {
+      "reference_id": "synthetic.protocol.plant_wait",
+      "protocol_version": "1.0.0-synthetic",
+      "title": "[SYNTHETIC] Pretend waiting reference",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Fictional placeholder for the pretend waiting end point. Test keyword: amber-pebble.",
+      "source_revision": "synthetic-fixture-r1"
+    }
+  ],
+  "links": [
+    {
+      "pathway_id": "synthetic.robot_maintenance",
+      "version": "1.0.0-synthetic",
+      "finding_kind": "terminal",
+      "finding_id": "t_off",
+      "reference_id": "synthetic.protocol.robot_off",
+      "protocol_version": "1.0.0-synthetic",
+      "sort_order": 1
+    },
+    {
+      "pathway_id": "synthetic.robot_maintenance",
+      "version": "1.0.0-synthetic",
+      "finding_kind": "terminal",
+      "finding_id": "t_refill",
+      "reference_id": "synthetic.protocol.robot_oil",
+      "protocol_version": "1.0.0-synthetic",
+      "sort_order": 1
+    },
+    {
+      "pathway_id": "synthetic.robot_maintenance",
+      "version": "1.0.0-synthetic",
+      "finding_kind": "terminal",
+      "finding_id": "t_end",
+      "reference_id": "synthetic.protocol.robot_end",
+      "protocol_version": "1.0.0-synthetic",
+      "sort_order": 1
+    },
+    {
+      "pathway_id": "synthetic.robot_maintenance",
+      "version": "1.0.0-synthetic",
+      "finding_kind": "terminal",
+      "finding_id": "c_end",
+      "reference_id": "synthetic.protocol.robot_escalation",
+      "protocol_version": "1.0.0-synthetic",
+      "sort_order": 1
+    },
+    {
+      "pathway_id": "synthetic.robot_maintenance",
+      "version": "1.0.0-synthetic",
+      "finding_kind": "escalation",
+      "finding_id": "esc_glitter",
+      "reference_id": "synthetic.protocol.robot_glitter",
+      "protocol_version": "1.0.0-synthetic",
+      "sort_order": 1
+    },
+    {
+      "pathway_id": "synthetic.robot_maintenance",
+      "version": "1.0.0-synthetic",
+      "finding_kind": "escalation",
+      "finding_id": "esc_glitter",
+      "reference_id": "synthetic.protocol.robot_escalation",
+      "protocol_version": "1.0.0-synthetic",
+      "sort_order": 2
+    },
+    {
+      "pathway_id": "synthetic.robot_maintenance",
+      "version": "1.0.0-synthetic",
+      "finding_kind": "escalation",
+      "finding_id": "esc_beeps",
+      "reference_id": "synthetic.protocol.robot_beeps",
+      "protocol_version": "1.0.0-synthetic",
+      "sort_order": 1
+    },
+    {
+      "pathway_id": "synthetic.houseplant_watering",
+      "version": "1.0.0-synthetic",
+      "finding_kind": "escalation",
+      "finding_id": "esc_purple",
+      "reference_id": "synthetic.protocol.plant_purple",
+      "protocol_version": "1.0.0-synthetic",
+      "sort_order": 1
+    },
+    {
+      "pathway_id": "synthetic.houseplant_watering",
+      "version": "1.0.0-synthetic",
+      "finding_kind": "terminal",
+      "finding_id": "t_water",
+      "reference_id": "synthetic.protocol.plant_water",
+      "protocol_version": "1.0.0-synthetic",
+      "sort_order": 1
+    },
+    {
+      "pathway_id": "synthetic.houseplant_watering",
+      "version": "1.0.0-synthetic",
+      "finding_kind": "terminal",
+      "finding_id": "t_wait",
+      "reference_id": "synthetic.protocol.plant_wait",
+      "protocol_version": "1.0.0-synthetic",
+      "sort_order": 1
+    },
+    {
+      "pathway_id": "synthetic.houseplant_watering",
+      "version": "1.0.0-synthetic",
+      "finding_kind": "terminal",
+      "finding_id": "t_unsure",
+      "reference_id": "synthetic.protocol.plant_unsure",
+      "protocol_version": "1.0.0-synthetic",
+      "sort_order": 1
+    }
+  ]
+}

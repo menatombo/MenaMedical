@@ -46,6 +46,40 @@ class ReferenceRecord:
     release_id: str
 
 
+# Reference-link resolution states (see resolve_finding_references).
+REF_AVAILABLE = "available"
+REF_MISSING = "missing"            # the linked reference_id has no entry in the active content class
+REF_INCOMPATIBLE = "incompatible"  # an entry exists, but not for the linked protocol version / release
+REF_WITHDRAWN = "withdrawn"        # the linked entry was withdrawn; its text is not shown
+REF_UNLINKED = "unlinked"          # the pathway declares a reference id but no link row exists
+
+
+@dataclass(frozen=True)
+class ReferenceLink:
+    """One finding-to-reference link, resolved offline from SQLite. Only
+    ``status == REF_AVAILABLE`` carries title/body text; every other status
+    carries an explicit ``message`` and no substitute text."""
+
+    finding_kind: str
+    finding_id: str
+    reference_id: str
+    expected_protocol_version: str
+    status: str
+    message: str = ""
+    title: str = ""
+    body: str = ""
+    found_protocol_versions: Tuple[str, ...] = ()
+    release_id: str = ""
+    source_id: str = ""
+    source_title: str = ""
+    source_revision: str = ""
+    is_synthetic: bool = True
+
+    @property
+    def available(self) -> bool:
+        return self.status == REF_AVAILABLE
+
+
 @dataclass(frozen=True)
 class SearchResult:
     kind: str  # "topic" or "record"
@@ -264,3 +298,72 @@ class ContentRepository:
 
     def load_pathway_for_engine(self, pathway_id: str, version: str) -> Pathway:
         return self.get_pathway(pathway_id, version, include_inactive=True)
+
+    # -- reference navigation ----------------------------------------------------
+    def resolve_finding_references(self, pathway_id: str, version: str, finding_kind: str, finding_id: str,
+                                   declared_ids: Tuple[str, ...] = ()) -> List[ReferenceLink]:
+        """Resolve the reference entries linked to one assessment finding, by
+        stable ids, within the active content gate. ``declared_ids`` are the
+        reference ids the pathway definition itself declares (terminal
+        ``protocol_ids``); any without a link row is reported as unlinked.
+        Never raises for missing data: problems are returned as explicit
+        statuses. Raises KnowledgeStoreError only if the database fails."""
+        if finding_kind not in ("terminal", "escalation"):
+            raise KnowledgeStoreError("Unknown finding kind.")
+        try:
+            prow = self._conn.execute(
+                "SELECT release_id FROM assessment_pathways WHERE pathway_id = ? AND version = ?"
+                " AND content_class = ?", (pathway_id, version, self.gate.content_class)).fetchone()
+            rows = self._conn.execute(
+                "SELECT reference_id, protocol_version FROM assessment_reference_links WHERE pathway_id = ?"
+                " AND version = ? AND finding_kind = ? AND finding_id = ? ORDER BY sort_order, reference_id",
+                (pathway_id, version, finding_kind, finding_id)).fetchall()
+            out: List[ReferenceLink] = []
+            for row in rows:
+                out.append(self._resolve_one(finding_kind, finding_id, row["reference_id"], row["protocol_version"],
+                                             prow["release_id"] if prow is not None else None))
+        except sqlite3.Error as exc:
+            raise KnowledgeStoreError("Reference links could not be read.") from exc
+        linked = {r.reference_id for r in out}
+        for rid in declared_ids:
+            if rid not in linked:
+                out.append(ReferenceLink(finding_kind, finding_id, rid, "", REF_UNLINKED,
+                                         "This finding names a reference entry, but no reference link is "
+                                         "recorded for it in this content release."))
+        return out
+
+    def _resolve_one(self, kind: str, finding_id: str, reference_id: str, protocol_version: str,
+                     pathway_release: Optional[str]) -> ReferenceLink:
+        where = "p.content_class = ? AND p.is_synthetic = ?"
+        params: tuple = (self.gate.content_class, 1 if self.gate.is_synthetic else 0)
+        if not self.gate.is_synthetic:
+            where += " AND p.review_status IN ('approved', 'withdrawn') AND p.release_id = ?"
+            params += (self.gate.clinical_release_id,)
+        rows = self._conn.execute(
+            "SELECT p.*, s.title AS source_title FROM protocol_references p LEFT JOIN sources s"
+            f" ON s.source_id = p.source_id WHERE p.reference_id = ? AND {where} ORDER BY p.protocol_version",
+            (reference_id, *params)).fetchall()
+        base = dict(finding_kind=kind, finding_id=finding_id, reference_id=reference_id,
+                    expected_protocol_version=protocol_version)
+        if not rows:
+            return ReferenceLink(**base, status=REF_MISSING,
+                                 message="Reference entry not found in the local content. No substitute text is "
+                                         "shown.")
+        versions = tuple(r["protocol_version"] for r in rows)
+        match = next((r for r in rows if r["protocol_version"] == protocol_version), None)
+        if match is None:
+            return ReferenceLink(**base, status=REF_INCOMPATIBLE, found_protocol_versions=versions,
+                                 message=f"Incompatible reference: this finding expects protocol version "
+                                         f"{protocol_version}, but only {', '.join(versions)} is available locally.")
+        self._check_row(match["content_class"])
+        meta = dict(found_protocol_versions=versions, release_id=match["release_id"],
+                    source_id=match["source_id"] or "", source_title=match["source_title"] or "",
+                    source_revision=match["source_revision"] or "", is_synthetic=bool(match["is_synthetic"]))
+        if match["is_withdrawn"]:
+            return ReferenceLink(**base, status=REF_WITHDRAWN, **meta,
+                                 message="This reference entry has been withdrawn and is not shown.")
+        if pathway_release is not None and match["release_id"] != pathway_release:
+            return ReferenceLink(**base, status=REF_INCOMPATIBLE, **meta,
+                                 message="Incompatible reference: the entry belongs to a different content "
+                                         "release than this pathway version.")
+        return ReferenceLink(**base, status=REF_AVAILABLE, title=match["title"], body=match["body"], **meta)

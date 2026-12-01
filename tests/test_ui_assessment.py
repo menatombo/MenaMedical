@@ -43,6 +43,8 @@ class EngineSpy:
             if name in ("start", "submit", "reassess", "reset", "restart_on_current", "correct",
                         "clear_escalation"):
                 self.returned.append(result)
+            elif name == "request_correction":
+                self.returned.append(result.state)
             return result
         return wrapper
 

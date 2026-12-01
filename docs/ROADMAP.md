@@ -62,8 +62,11 @@ flowchart LR
 * Status: engine hardening (three-valued logic, state validation, content
   withdrawal rules) and synthetic UI wiring implemented 2026-11-30 (question
   screen, unknown options, persistent escalation banner, reassessment, reset,
-  blocked-content view). Remaining: skip-to-reference links, audited
-  correction UI, user-controlled export, reviewer-defined rules.
+  blocked-content view). Audited correction workflow and UI, and offline
+  reference navigation from findings by stable id, added 2026-11-30. Session
+  persistence is designed in `docs/SESSION_PERSISTENCE_PROPOSAL.md` and awaits
+  approval. Remaining: persistence (after approval), user-controlled export,
+  reviewer-defined rules.
 
 ## Phase 4 — Local inference integration
 

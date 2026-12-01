@@ -54,6 +54,10 @@ class AppPaths:
         return self.fixtures_dir / "synthetic_assessment_pathways.json"
 
     @property
+    def reference_link_fixture_file(self) -> Path:
+        return self.fixtures_dir / "synthetic_reference_links.json"
+
+    @property
     def config_dir(self) -> Path:
         return self.root / "config"
 

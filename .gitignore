@@ -1,5 +1,4 @@
 # ---- Owner-specified ----
-MENA_MEDICAL_BUILD_SCOPE.md
 
 # ---- Local environments and tools (never commit) ----
 .env*
@@ -102,7 +101,6 @@ desktop.ini
 !docs/**
 !licenses/
 !licenses/**
-Mena_Medical_Grant_Proposal.pdf
 
 # ---- Appended 2026-11-30: runtime data, model documentation, download temporaries ----
 # Writable runtime data: generated SQLite dev database (default <app root>/data, relocatable)
@@ -151,3 +149,7 @@ AGENTS.md
 *TRANSCRIPT*
 NOTES*.md
 *_NOTES.md
+
+# ---- Appended 2026-11-30: compiled Python caches stay ignored even inside re-included folders (e.g. scripts/) ----
+__pycache__/
+*.py[cod]

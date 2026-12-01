@@ -46,6 +46,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"  synthetic assessment: {' -> '.join(assessment['steps'])} "
                   f"(escalation banner: {'yes' if assessment.get('escalation_banner') else 'no'}, "
                   f"warnings visible: {'yes' if assessment.get('warnings_visible') else 'no'})")
+            ref, corr = assessment.get("reference", {}), assessment.get("correction", {})
+            print(f"  reference navigation: opened={'yes' if ref.get('opened') else 'no'}, "
+                  f"state preserved={'yes' if ref.get('state_preserved') else 'no'}, "
+                  f"warnings visible={'yes' if ref.get('warnings_visible') else 'no'}")
+            print(f"  audited correction: outcome={corr.get('outcome')}, now at {corr.get('node')}, "
+                  f"escalated={'yes' if corr.get('escalated') else 'no'}")
             print(f"  {obs['status']}")
             print(f"  {obs['ai']}")
             return 0 if ok else 1

@@ -104,7 +104,8 @@ class AppServices:
         if conn is not None:
             try:
                 if gate.is_synthetic:
-                    load_synthetic_fixtures(conn, paths.reference_fixture_file, paths.pathway_fixture_file)
+                    load_synthetic_fixtures(conn, paths.reference_fixture_file, paths.pathway_fixture_file,
+                                            links_file=paths.reference_link_fixture_file)
                 repository = ContentRepository(conn, gate, use_fts=use_fts)
                 repository.rebuild_search_index()
                 engine = AssessmentEngine(repository.load_pathway_for_engine, repository.pathway_status)

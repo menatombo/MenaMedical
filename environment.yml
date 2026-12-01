@@ -1,4 +1,4 @@
-﻿# Mena Medical development environment (folder-local prefix env).
+# Mena Medical development environment (folder-local prefix env).
 # Create with:  conda env create -p .\.env -f environment.yml
 # Standard library only (Tkinter + SQLite/FTS5). No PyTorch, no CUDA.
 name: mena-medical

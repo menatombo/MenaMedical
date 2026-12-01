@@ -1,4 +1,4 @@
-﻿# Model manifest: gpt-oss-20b (GGUF, MXFP4)
+# Model manifest: gpt-oss-20b (GGUF, MXFP4)
 
 | Field | Value |
 |---|---|

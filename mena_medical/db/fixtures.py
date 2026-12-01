@@ -13,7 +13,7 @@ import json
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Optional
 
 from ..assessment.definition import parse_pathway
 from ..errors import FixtureError, PathwayDefinitionError
@@ -32,6 +32,11 @@ _TOPIC = {"topic_id", "category_id", "title", "aliases", "sort_order", "is_life_
 _RECORD = {"record_id", "topic_id", "title", "body", "sort_order"}
 _PATH_TOP = {"fixture_format", "fixture_set", "content_class", "is_synthetic", "notice",
              "release_id", "pathways"}
+_LINK_TOP = {"fixture_format", "fixture_set", "content_class", "is_synthetic", "notice",
+             "release_id", "protocol_references", "links"}
+_PROTOCOL_REF = {"reference_id", "protocol_version", "title", "body", "source_revision"}
+_LINK = {"pathway_id", "version", "finding_kind", "finding_id", "reference_id", "protocol_version", "sort_order"}
+FINDING_KINDS = ("terminal", "escalation")
 
 
 def _now() -> str:
@@ -163,7 +168,63 @@ def validate_pathway_fixtures(data: Dict[str, Any]) -> List[Any]:
     return parsed
 
 
+def validate_link_fixtures(data: Dict[str, Any], parsed_pathways: List[Any]) -> Dict[str, Any]:
+    """Validate reference entries and finding links. A link may name a
+    reference_id that has no entry (it is then reported as missing at
+    runtime), but every link must point at an existing pathway finding, and
+    every terminal ``protocol_ids`` entry must be covered by a link."""
+    _check_keys(data, _LINK_TOP, _LINK_TOP, "Reference link fixture file")
+    _check_synthetic_header(data, "Reference link fixture file")
+    refs, links = data["protocol_references"], data["links"]
+    if not isinstance(refs, list) or not isinstance(links, list):
+        raise FixtureError("protocol_references and links must be lists.")
+    seen = set()
+    for i, r in enumerate(refs):
+        _check_keys(r, _PROTOCOL_REF, _PROTOCOL_REF, f"protocol_references[{i}]")
+        key = (_nonempty_str(r["reference_id"], f"protocol_references[{i}].reference_id"),
+               _nonempty_str(r["protocol_version"], f"protocol_references[{i}].protocol_version"))
+        if key in seen:
+            raise FixtureError(f"Duplicate protocol reference {key[0]} {key[1]}.")
+        seen.add(key)
+        _nonempty_str(r["source_revision"], f"protocol_references[{i}].source_revision")
+        if not _nonempty_str(r["title"], f"protocol_references[{i}].title").startswith(SYNTHETIC_TITLE_PREFIX):
+            raise FixtureError(f"protocol_references[{i}].title must start with {SYNTHETIC_TITLE_PREFIX}.")
+        if not _nonempty_str(r["body"], f"protocol_references[{i}].body").startswith(SYNTHETIC_MARKER):
+            raise FixtureError(f"protocol_references[{i}].body must start with the synthetic marker.")
+    by_key = {(p.pathway_id, p.version): p for p, _ in parsed_pathways}
+    link_keys = set()
+    for i, ln in enumerate(links):
+        _check_keys(ln, _LINK, _LINK, f"links[{i}]")
+        for k in _LINK - {"sort_order"}:
+            _nonempty_str(ln[k], f"links[{i}].{k}")
+        _int(ln["sort_order"], f"links[{i}].sort_order")
+        p = by_key.get((ln["pathway_id"], ln["version"]))
+        if p is None:
+            raise FixtureError(f"links[{i}] refers to an unknown pathway version.")
+        if ln["finding_kind"] not in FINDING_KINDS:
+            raise FixtureError(f"links[{i}].finding_kind is invalid.")
+        if ln["finding_kind"] == "terminal":
+            node = p.nodes.get(ln["finding_id"])
+            if node is None or not node.is_terminal:
+                raise FixtureError(f"links[{i}] refers to an unknown terminal node.")
+        elif ln["finding_id"] not in {e.escalation_id for e in p.escalations}:
+            raise FixtureError(f"links[{i}] refers to an unknown escalation.")
+        key = (ln["pathway_id"], ln["version"], ln["finding_kind"], ln["finding_id"], ln["reference_id"])
+        if key in link_keys:
+            raise FixtureError(f"links[{i}] is a duplicate.")
+        link_keys.add(key)
+    for p, _ in parsed_pathways:
+        for node in p.nodes.values():
+            for rid in node.protocol_ids:
+                if (p.pathway_id, p.version, "terminal", node.node_id, rid) not in link_keys:
+                    raise FixtureError(f"Terminal {node.node_id} of {p.pathway_id} declares {rid} without a link.")
+    return data
+
+
 def _delete_synthetic(conn: sqlite3.Connection) -> None:
+    conn.execute("DELETE FROM assessment_reference_links WHERE pathway_id IN "
+                 "(SELECT pathway_id FROM assessment_pathways WHERE content_class = ?)", ("synthetic",))
+    conn.execute("DELETE FROM protocol_references WHERE content_class = ?", ("synthetic",))
     conn.execute("DELETE FROM reference_search_text WHERE content_class = ?", ("synthetic",))
     conn.execute(
         "DELETE FROM content_revisions WHERE record_id IN "
@@ -179,16 +240,26 @@ def _delete_synthetic(conn: sqlite3.Connection) -> None:
 
 
 def load_synthetic_fixtures(conn: sqlite3.Connection, reference_file: Path, pathway_file: Path,
-                            force: bool = False) -> bool:
+                            force: bool = False, links_file: Optional[Path] = None) -> bool:
     """Validate and import fixtures in one transaction. Returns True if data was
-    (re)loaded, False if the stored fixtures already match the files."""
+    (re)loaded, False if the stored fixtures already match the files.
+    ``links_file`` (optional) adds reference entries and finding links; when it
+    is absent no links are stored and the UI reports links as unavailable."""
     ref, ref_sha = _read(reference_file)
     paths, path_sha = _read(pathway_file)
     validate_reference_fixtures(ref)
     parsed_pathways = validate_pathway_fixtures(paths)
     if not isinstance(paths["release_id"], str) or paths["release_id"] != ref["release"]["release_id"]:
         raise FixtureError("Pathway fixtures must belong to the same synthetic release.")
+    links, links_sha = None, ""
+    if links_file is not None and Path(links_file).is_file():
+        links, links_sha = _read(links_file)
+        validate_link_fixtures(links, parsed_pathways)
+        if links["release_id"] != ref["release"]["release_id"]:
+            raise FixtureError("Reference link fixtures must belong to the same synthetic release.")
     digest = hashlib.sha256((ref_sha + path_sha).encode("ascii")).hexdigest()
+    if links_sha:
+        digest = hashlib.sha256((digest + links_sha).encode("ascii")).hexdigest()
     row = conn.execute("SELECT value FROM app_metadata WHERE key = ?", ("synthetic_fixture_sha256",)).fetchone()
     if row is not None and row[0] == digest and not force:
         return False
@@ -233,6 +304,20 @@ def load_synthetic_fixtures(conn: sqlite3.Connection, reference_file: Path, path
                 (r["record_id"], r["title"], r["body"], src["source_id"], "Synthetic fixture import", now))
         for pathway, definition in parsed_pathways:
             _insert_pathway(conn, pathway, definition, rel["release_id"], now)
+        if links is not None:
+            for r in links["protocol_references"]:
+                conn.execute(
+                    "INSERT INTO protocol_references(reference_id, protocol_version, release_id, content_class,"
+                    " is_synthetic, title, body, source_id, source_revision, review_status, is_withdrawn, created_at)"
+                    " VALUES (?, ?, ?, 'synthetic', 1, ?, ?, ?, ?, 'draft', 0, ?)",
+                    (r["reference_id"], r["protocol_version"], rel["release_id"], r["title"], r["body"],
+                     src["source_id"], r["source_revision"], now))
+            for ln in links["links"]:
+                conn.execute(
+                    "INSERT INTO assessment_reference_links(pathway_id, version, finding_kind, finding_id,"
+                    " reference_id, protocol_version, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (ln["pathway_id"], ln["version"], ln["finding_kind"], ln["finding_id"], ln["reference_id"],
+                     ln["protocol_version"], ln["sort_order"]))
         conn.execute(
             "INSERT INTO app_metadata(key, value) VALUES (?, ?)"
             " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
