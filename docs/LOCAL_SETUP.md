@@ -139,6 +139,17 @@ Settings: `config\settings.json` (tracked defaults) and optional `config\setting
 (gitignored). Unknown keys, wrong types and malformed files fall back to synthetic
 development mode.
 
+Session persistence is **off by default**: assessment sessions live only in memory and end
+when the app closes. To allow saving fictional test sessions, add
+`"session_persistence_enabled": true` (and optionally `"session_retention_days": 1-30`,
+default 7) to `config\settings.local.json`, then opt in on screen each run (test pathway
+picker → "Save test sessions on this computer…"). Saved sessions go to
+`data\sessions.sqlite3` (gitignored, separate from the knowledge database), are not
+encrypted in this prototype, are deleted automatically after the retention period, and can be
+deleted from "Saved test sessions…". Deletion is logical; it does not guarantee physical
+erasure. `--status` shows whether persistence is allowed. Details:
+`docs\SESSION_PERSISTENCE.md`.
+
 Running Python creates `__pycache__\` folders (gitignored).
 
 System prerequisites not yet bundled: a Python 3.12 interpreter with Tk 8.6 and SQLite (FTS5
@@ -177,4 +188,8 @@ first to confirm offline behaviour, then run `.\.env\python.exe run_mena_medical
    "safe" or "all clear". Ctrl+R resets the session; Esc returns home. The development banner,
    the synthetic-content strip and the "fictional test pathway" notice are visible on every
    assessment screen.
+   While escalated, "Acknowledge escalation (it stays active)" records an acknowledgment; the
+   banner stays and says it is still active. "Correct a recorded answer…" asks for one of six
+   listed reasons (radio buttons, no free text) and notes that actions are recorded as an
+   unauthenticated local operator. There is no button that clears or dismisses an escalation.
 9. **Close** the window; no error dialog or console traceback appears.

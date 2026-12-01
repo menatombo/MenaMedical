@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,10 +34,16 @@ _RECORD = {"record_id", "topic_id", "title", "body", "sort_order"}
 _PATH_TOP = {"fixture_format", "fixture_set", "content_class", "is_synthetic", "notice",
              "release_id", "pathways"}
 _LINK_TOP = {"fixture_format", "fixture_set", "content_class", "is_synthetic", "notice",
-             "release_id", "protocol_references", "links"}
+             "release_id", "protocol_references", "links", "coverage_exceptions"}
 _PROTOCOL_REF = {"reference_id", "protocol_version", "title", "body", "source_revision"}
 _LINK = {"pathway_id", "version", "finding_kind", "finding_id", "reference_id", "protocol_version", "sort_order"}
 FINDING_KINDS = ("terminal", "escalation")
+_EXCEPTION = {"pathway_id", "version", "finding_kind", "finding_id", "reason"}
+# Only administrative end points may be exempt from reference coverage. Escalations
+# and critical end points are always substantive and can never be exempt.
+COVERAGE_EXCEPTION_REASONS = ("cancellation", "withdrawal", "technical_failure")
+_REFERENCE_ID = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$")
+_PROTOCOL_VERSION = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$")
 
 
 def _now() -> str:
@@ -169,23 +176,40 @@ def validate_pathway_fixtures(data: Dict[str, Any]) -> List[Any]:
 
 
 def validate_link_fixtures(data: Dict[str, Any], parsed_pathways: List[Any]) -> Dict[str, Any]:
-    """Validate reference entries and finding links. A link may name a
-    reference_id that has no entry (it is then reported as missing at
-    runtime), but every link must point at an existing pathway finding, and
-    every terminal ``protocol_ids`` entry must be covered by a link."""
+    """Validate a knowledge package's reference entries, finding links and
+    coverage. Fails closed (``FixtureError``) unless:
+
+    * every reference_id and protocol_version is well formed and unique;
+    * every link points at an existing finding of a loaded pathway version and
+      at an existing reference entry with the *exact* protocol_version
+      (an unknown id or an incompatible version is rejected);
+    * every terminal ``protocol_ids`` entry is covered by a link;
+    * every escalation and every substantive end point has at least one link,
+      except administrative end points listed in ``coverage_exceptions``
+      (reason: cancellation, withdrawal or technical failure). Escalations and
+      critical end points can never be exempt.
+
+    Missing references at runtime (drift after a validated load) are still
+    reported explicitly and never remove an escalation."""
     _check_keys(data, _LINK_TOP, _LINK_TOP, "Reference link fixture file")
     _check_synthetic_header(data, "Reference link fixture file")
-    refs, links = data["protocol_references"], data["links"]
-    if not isinstance(refs, list) or not isinstance(links, list):
-        raise FixtureError("protocol_references and links must be lists.")
+    refs, links, exceptions = data["protocol_references"], data["links"], data["coverage_exceptions"]
+    if not isinstance(refs, list) or not isinstance(links, list) or not isinstance(exceptions, list):
+        raise FixtureError("protocol_references, links and coverage_exceptions must be lists.")
     seen = set()
+    ref_ids = set()
     for i, r in enumerate(refs):
         _check_keys(r, _PROTOCOL_REF, _PROTOCOL_REF, f"protocol_references[{i}]")
         key = (_nonempty_str(r["reference_id"], f"protocol_references[{i}].reference_id"),
                _nonempty_str(r["protocol_version"], f"protocol_references[{i}].protocol_version"))
+        if not _REFERENCE_ID.match(key[0]) or len(key[0]) > 120:
+            raise FixtureError(f"protocol_references[{i}].reference_id is malformed.")
+        if not _PROTOCOL_VERSION.match(key[1]):
+            raise FixtureError(f"protocol_references[{i}].protocol_version is malformed.")
         if key in seen:
             raise FixtureError(f"Duplicate protocol reference {key[0]} {key[1]}.")
         seen.add(key)
+        ref_ids.add(key[0])
         _nonempty_str(r["source_revision"], f"protocol_references[{i}].source_revision")
         if not _nonempty_str(r["title"], f"protocol_references[{i}].title").startswith(SYNTHETIC_TITLE_PREFIX):
             raise FixtureError(f"protocol_references[{i}].title must start with {SYNTHETIC_TITLE_PREFIX}.")
@@ -193,6 +217,7 @@ def validate_link_fixtures(data: Dict[str, Any], parsed_pathways: List[Any]) -> 
             raise FixtureError(f"protocol_references[{i}].body must start with the synthetic marker.")
     by_key = {(p.pathway_id, p.version): p for p, _ in parsed_pathways}
     link_keys = set()
+    covered = set()
     for i, ln in enumerate(links):
         _check_keys(ln, _LINK, _LINK, f"links[{i}]")
         for k in _LINK - {"sort_order"}:
@@ -209,15 +234,47 @@ def validate_link_fixtures(data: Dict[str, Any], parsed_pathways: List[Any]) -> 
                 raise FixtureError(f"links[{i}] refers to an unknown terminal node.")
         elif ln["finding_id"] not in {e.escalation_id for e in p.escalations}:
             raise FixtureError(f"links[{i}] refers to an unknown escalation.")
+        if not _REFERENCE_ID.match(ln["reference_id"]):
+            raise FixtureError(f"links[{i}].reference_id is malformed.")
+        if (ln["reference_id"], ln["protocol_version"]) not in seen:
+            if ln["reference_id"] in ref_ids:
+                raise FixtureError(f"links[{i}] names an incompatible protocol version of {ln['reference_id']}.")
+            raise FixtureError(f"links[{i}] names an unknown reference {ln['reference_id']}.")
         key = (ln["pathway_id"], ln["version"], ln["finding_kind"], ln["finding_id"], ln["reference_id"])
         if key in link_keys:
             raise FixtureError(f"links[{i}] is a duplicate.")
         link_keys.add(key)
+        covered.add(key[:4])
+    exempt = set()
+    for i, ex in enumerate(exceptions):
+        _check_keys(ex, _EXCEPTION, _EXCEPTION, f"coverage_exceptions[{i}]")
+        p = by_key.get((ex["pathway_id"], ex["version"]))
+        if p is None:
+            raise FixtureError(f"coverage_exceptions[{i}] refers to an unknown pathway version.")
+        if ex["finding_kind"] != "terminal":
+            raise FixtureError(f"coverage_exceptions[{i}]: escalations always need a reference.")
+        node = p.nodes.get(ex["finding_id"]) if isinstance(ex["finding_id"], str) else None
+        if node is None or not node.is_terminal:
+            raise FixtureError(f"coverage_exceptions[{i}] refers to an unknown end point.")
+        if node.critical or node.protocol_ids:
+            raise FixtureError(f"coverage_exceptions[{i}]: a critical or protocol-bearing end point is substantive.")
+        if ex["reason"] not in COVERAGE_EXCEPTION_REASONS:
+            raise FixtureError(f"coverage_exceptions[{i}].reason must be one of {COVERAGE_EXCEPTION_REASONS}.")
+        key = (ex["pathway_id"], ex["version"], "terminal", ex["finding_id"])
+        if key in exempt or key in covered:
+            raise FixtureError(f"coverage_exceptions[{i}] is a duplicate or the end point already has links.")
+        exempt.add(key)
     for p, _ in parsed_pathways:
         for node in p.nodes.values():
             for rid in node.protocol_ids:
                 if (p.pathway_id, p.version, "terminal", node.node_id, rid) not in link_keys:
                     raise FixtureError(f"Terminal {node.node_id} of {p.pathway_id} declares {rid} without a link.")
+            key = (p.pathway_id, p.version, "terminal", node.node_id)
+            if node.is_terminal and key not in covered and key not in exempt:
+                raise FixtureError(f"End point {node.node_id} of {p.pathway_id} has no reference coverage.")
+        for e in p.escalations:
+            if (p.pathway_id, p.version, "escalation", e.escalation_id) not in covered:
+                raise FixtureError(f"Escalation {e.escalation_id} of {p.pathway_id} has no reference coverage.")
     return data
 
 
@@ -243,8 +300,10 @@ def load_synthetic_fixtures(conn: sqlite3.Connection, reference_file: Path, path
                             force: bool = False, links_file: Optional[Path] = None) -> bool:
     """Validate and import fixtures in one transaction. Returns True if data was
     (re)loaded, False if the stored fixtures already match the files.
-    ``links_file`` (optional) adds reference entries and finding links; when it
-    is absent no links are stored and the UI reports links as unavailable."""
+    ``links_file`` adds reference entries and finding links and is validated
+    for coverage; if it is given but missing or invalid nothing is loaded
+    (fail closed). ``links_file=None`` (tests only) stores no links, and the
+    UI then reports references as unavailable."""
     ref, ref_sha = _read(reference_file)
     paths, path_sha = _read(pathway_file)
     validate_reference_fixtures(ref)
@@ -252,7 +311,9 @@ def load_synthetic_fixtures(conn: sqlite3.Connection, reference_file: Path, path
     if not isinstance(paths["release_id"], str) or paths["release_id"] != ref["release"]["release_id"]:
         raise FixtureError("Pathway fixtures must belong to the same synthetic release.")
     links, links_sha = None, ""
-    if links_file is not None and Path(links_file).is_file():
+    if links_file is not None:
+        if not Path(links_file).is_file():
+            raise FixtureError("The reference link package is missing; content is not loaded (fail closed).")
         links, links_sha = _read(links_file)
         validate_link_fixtures(links, parsed_pathways)
         if links["release_id"] != ref["release"]["release_id"]:

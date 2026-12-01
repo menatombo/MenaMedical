@@ -45,3 +45,17 @@ def robot_definition():
 def plant_definition():
     data = load_json("synthetic_assessment_pathways.json")
     return copy.deepcopy(next(p for p in data["pathways"] if p["pathway_id"] == "synthetic.houseplant_watering"))
+
+
+def operator(label="test operator"):
+    """A structured, unauthenticated local operator (never a verified identity)."""
+    from mena_medical.assessment.audit import ACTOR_UNAUTHENTICATED_LOCAL, Actor
+    return Actor(ACTOR_UNAUTHENTICATED_LOCAL, label)
+
+
+def simulate_missing_reference(conn, reference_id):
+    """Simulate drift *after* a validated load: remove one reference entry so
+    that its links resolve as missing at runtime. Shipped packages cannot be
+    loaded with a missing reference (load-time validation fails closed), so the
+    runtime path is exercised this way instead of through a broken fixture."""
+    conn.execute("DELETE FROM protocol_references WHERE reference_id = ?", (reference_id,))

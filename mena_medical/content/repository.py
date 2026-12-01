@@ -299,6 +299,18 @@ class ContentRepository:
     def load_pathway_for_engine(self, pathway_id: str, version: str) -> Pathway:
         return self.get_pathway(pathway_id, version, include_inactive=True)
 
+    def pathway_definition_sha256(self, pathway_id: str, version: str) -> Optional[str]:
+        """Stored definition hash of one pathway version in the active gate (or
+        None). Used by the session store to refuse reinterpreting a saved session
+        against different protocol content."""
+        try:
+            row = self._conn.execute(
+                "SELECT definition_sha256 FROM assessment_pathways WHERE pathway_id = ? AND version = ?"
+                " AND content_class = ?", (pathway_id, version, self.gate.content_class)).fetchone()
+        except sqlite3.Error as exc:
+            raise KnowledgeStoreError("The pathway could not be read.") from exc
+        return row["definition_sha256"] if row is not None else None
+
     # -- reference navigation ----------------------------------------------------
     def resolve_finding_references(self, pathway_id: str, version: str, finding_kind: str, finding_id: str,
                                    declared_ids: Tuple[str, ...] = ()) -> List[ReferenceLink]:

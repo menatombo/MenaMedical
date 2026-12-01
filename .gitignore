@@ -153,3 +153,9 @@ NOTES*.md
 # ---- Appended 2026-11-30: compiled Python caches stay ignored even inside re-included folders (e.g. scripts/) ----
 __pycache__/
 *.py[cod]
+
+# ---- Appended 2026-11-30: optional session store (opt-in; default <data dir>/sessions.sqlite3) ----
+sessions.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm

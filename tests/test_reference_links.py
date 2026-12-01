@@ -14,7 +14,7 @@ from mena_medical.db.connection import MEMORY, open_database
 from mena_medical.db.fixtures import load_synthetic_fixtures, validate_link_fixtures, validate_pathway_fixtures
 from mena_medical.db.migrations import latest_version, migrate
 from mena_medical.errors import FixtureError
-from tests.helpers import FIXTURES, load_json
+from tests.helpers import FIXTURES, load_json, simulate_missing_reference
 
 ROBOT = ("synthetic.robot_maintenance", "1.0.0-synthetic")
 PLANT = ("synthetic.houseplant_watering", "1.0.0-synthetic")
@@ -69,6 +69,9 @@ class ResolutionTests(unittest.TestCase):
         self.assertEqual(ln.title, "[SYNTHETIC] renamed")
 
     def test_missing_reference_is_explicit(self):
+        # Adjusted (round 2): the shipped package is complete; drift after a
+        # validated load is simulated instead.
+        simulate_missing_reference(self.conn, "synthetic.protocol.plant_unsure")
         ln = self.repo.resolve_finding_references(*PLANT, "terminal", "t_unsure")[0]
         self.assertEqual(ln.status, REF_MISSING)
         self.assertEqual((ln.title, ln.body), ("", ""))

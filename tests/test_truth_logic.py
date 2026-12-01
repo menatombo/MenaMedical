@@ -164,11 +164,12 @@ class ConservativeBranchingTests(unittest.TestCase):
         self.assertEqual(s.audit[-1]["basis"], "unknown")
         # cannot be cleared while the condition is still UNKNOWN
         from mena_medical.errors import InvalidTransitionError
+        from tests.helpers import operator
         with self.assertRaises(InvalidTransitionError):
-            engine.clear_escalation(s, "esc_x", "checked", "tester")
-        s2 = engine.correct(s, "q_b", False, "recorded wrongly", "tester")
-        s2 = engine.clear_escalation(s2, "esc_x", "checked", "tester")
-        self.assertFalse(s2.escalated)
+            engine.resolve_escalation(s, "esc_x", "newly_available_information", operator())
+        r = engine.request_correction(s, "q_b", False, "incorrect_information", operator())
+        self.assertFalse(r.state.escalated)
+        self.assertEqual(r.cleared, ("esc_x",))
 
     def test_escalation_on_unknown_escalate_waits_until_question_reached(self):
         p = pathway_with(EQ_X, escalation=self._esc("escalate"))

@@ -9,11 +9,15 @@ Rules enforced here:
 * Answers are converted to typed values (choice value, bool, int) and then
   validated by the engine; nothing advances without the engine.
 * The escalation banner is rendered from the evaluation on every screen while
-  an escalation is active. The UI offers no way to clear an escalation.
+  an escalation is active. The UI offers no way to clear an escalation: it can
+  *acknowledge* one (``acknowledge_escalation``), which never clears it, and it
+  never offers resolution or dismissal (those are engine APIs only).
 * Corrections: the UI only *requests* an audited correction
-  (``AssessmentEngine.request_correction``) and then shows what the engine
-  decided. It never inspects escalation conditions, never calls
-  ``clear_escalation`` and never removes a banner on its own.
+  (``AssessmentEngine.request_correction``) with a structured reason code (no
+  free text) and then shows what the engine decided. It never inspects
+  escalation conditions and never removes a banner on its own.
+* Actions are recorded as an unauthenticated local operator; the screens say
+  that the audit trail does not verify identity.
 * References: findings are linked to reference entries by stable ids through
   ``ContentRepository.resolve_finding_references`` (offline SQLite). Missing,
   incompatible or withdrawn entries are shown as explicit messages; no
@@ -33,9 +37,10 @@ import tkinter as tk
 from tkinter import ttk
 from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
+from ..assessment.audit import IDENTITY_NOTICE, LOCAL_OPERATOR, REASON_CODES, REASON_LABELS
 from ..assessment.definition import UNKNOWN
-from ..assessment.engine import RETRACT, AssessmentState, CorrectionResult, Evaluation
-from ..errors import InvalidAnswerError, MenaMedicalError, PathwayNotCurrentError
+from ..assessment.engine import RETRACT, AssessmentState, CorrectionResult, Evaluation, recorded_escalations
+from ..errors import InvalidAnswerError, MenaMedicalError, PathwayNotCurrentError, SessionStoreError
 
 if TYPE_CHECKING:  # pragma: no cover
     from .app import MenaMedicalApp
@@ -44,8 +49,19 @@ ASSESSMENT_LABEL = ("FICTIONAL TEST PATHWAY \u2014 NOT A MEDICAL ASSESSMENT. "
                     "It says nothing about any real person or situation.")
 UNKNOWN_LABEL = "Not sure / unknown"
 ESCALATION_PREFIX = "TEST ESCALATION ACTIVE (stays on until formally cleared)"
-CORRECTION_ACTOR = "local prototype user"
+CORRECTION_ACTOR = LOCAL_OPERATOR  # structured; not a verified identity
+ACKNOWLEDGED_SUFFIX = "Acknowledged \u2014 the escalation is still active."
 REFERENCE_LABEL = "FICTIONAL TEST REFERENCE \u2014 NOT MEDICAL GUIDANCE."
+SESSION_ONLY_NOTICE = "Sessions are not saved: they exist only while the app is open (session-only)."
+PERSISTENCE_OFF_NOTICE = "Session saving is off for this run. Sessions end when the app closes."
+PERSISTENCE_ON_NOTICE = ("Session saving is ON for this run (fictional test data; the saved file is not encrypted "
+                         "in this prototype).")
+PERSISTENCE_OPT_IN_TEXT = (
+    "Saving keeps fictional test sessions in a separate file on this computer so they can be resumed. "
+    "Saved sessions are deleted automatically after {days} days, and you can delete one or all of them at any "
+    "time. Deleting removes them from the app's file; it cannot guarantee physical erasure from the disk or from "
+    "backups. The saved file is not encrypted in this prototype, so use fictional test answers only. "
+    + IDENTITY_NOTICE)
 ACTION_LABELS = {
     "restart_on_current_release": "Restart on the current release",
     "end_session": "End this session",
@@ -78,6 +94,10 @@ class AssessmentScreen:
         self.unknown_var: Optional[tk.BooleanVar] = None
         self.correction_question: Optional[str] = None
         self.correction_reason_var: Optional[tk.StringVar] = None
+        self.reason_widgets: List[ttk.Radiobutton] = []
+        self.persistence_buttons = {}
+        self.persist_notice = ""
+        self.readonly_result = None
         self.retract_var: Optional[tk.BooleanVar] = None
         self.last_correction: Optional[CorrectionResult] = None
         self.notice_text = ""
@@ -145,6 +165,7 @@ class AssessmentScreen:
                            command=lambda p=pid, v=ver: self.start(p, v))
             b.pack(anchor="w", fill="x", pady=3)
             self.pathway_buttons.append(b)
+        self._render_persistence_section()
         self.pathway_buttons[0].focus_set()
 
     # -- engine calls (the only way state changes) --------------------------------
@@ -237,6 +258,7 @@ class AssessmentScreen:
             self.render()
             return
         self._state = new_state
+        self._persist()
         self.error_text = ""
         self.notice_text = ""
         self.reassess_question = None
@@ -297,6 +319,9 @@ class AssessmentScreen:
         self._header(f"Synthetic test assessment: {ev.pathway_title}")
 
         self._render_escalation_banner(ev)
+        if self.persist_notice:
+            ttk.Label(app.body, text=self.persist_notice, foreground="#8B0000", wraplength=1000,
+                      justify="left").pack(anchor="w")
         if ev.prior_session_escalations:
             ttk.Label(app.body, text="Earlier session had active test escalations: "
                                      + ", ".join(ev.prior_session_escalations)).pack(anchor="w")
@@ -346,6 +371,8 @@ class AssessmentScreen:
         self.escalation_label = None
         if ev.escalated:
             reasons = "; ".join(ev.escalation_reasons)
+            if ev.acknowledged_escalations:
+                reasons += f"  [{ACKNOWLEDGED_SUFFIX}]"
             self.escalation_label = tk.Label(self.app.body, text=f"\u26a0 {ESCALATION_PREFIX}: {reasons}",
                                              bg="#B00020", fg="#FFFFFF", font=self.app.fonts["banner"], anchor="w",
                                              justify="left", padx=8, pady=6, wraplength=1000)
@@ -422,6 +449,8 @@ class AssessmentScreen:
             specs.append(("reassess", "Reassess a changed answer\u2026", self.show_reassess_menu))
         if "correct" in ev.allowed_actions and self._state is not None and self._state.answers:
             specs.append(("correct", "Correct a recorded answer\u2026", self.show_correction_menu))
+        if "acknowledge_escalation" in ev.allowed_actions and self._unacknowledged(ev):
+            specs.append(("acknowledge", "Acknowledge escalation (it stays active)", self.acknowledge))
         if "reset" in ev.allowed_actions:
             specs.append(("reset", "Reset session (Ctrl+R)", self.reset))
         specs.append(("choose", "Choose another test pathway", self.show_picker))
@@ -431,6 +460,207 @@ class AssessmentScreen:
             self.action_buttons[key] = b
         if ev.node_type != "question" and "reset" in self.action_buttons:
             self.action_buttons["reset"].focus_set()
+
+    # -- acknowledgment (never clears) --------------------------------------------
+    @staticmethod
+    def _unacknowledged(ev: Evaluation) -> List[str]:
+        return [fid for kind, fid in ev.findings
+                if kind == "escalation" and fid not in ev.acknowledged_escalations]
+
+    def acknowledge(self) -> None:
+        """Record that the active escalations were seen. The engine keeps them
+        active; the banner stays."""
+        if self._state is None or self.evaluation is None:
+            return
+        pending = self._unacknowledged(self.evaluation)
+
+        def op():
+            st = self._state
+            for eid in pending:
+                st = self.engine.acknowledge_escalation(st, eid, CORRECTION_ACTOR)
+            return st
+        self._call(op)
+        if self.evaluation is not None and pending:
+            self.notice_text = "Acknowledgment recorded. The escalation is still active. " + IDENTITY_NOTICE
+            self.render()
+
+    # -- optional session persistence (off by default; opt-in per run) ---------------
+    @property
+    def session_store(self):
+        return getattr(self.app.services, "session_store", None)
+
+    def _persist(self) -> None:
+        """Save the engine's latest state if the operator opted in. A failed save
+        never changes the in-memory session; it is reported on screen."""
+        store = self.session_store
+        if store is None or self._state is None:
+            return
+        try:
+            store.save(self._state)
+            self.persist_notice = ""
+        except SessionStoreError as exc:
+            self.persist_notice = f"This session could not be saved ({exc}) It continues in memory only."
+
+    def _render_persistence_section(self) -> None:
+        app = self.app
+        svc = app.services
+        self.persistence_buttons = {}
+        box = ttk.Frame(app.body)
+        box.pack(anchor="w", fill="x", pady=(12, 0))
+        if not getattr(svc, "session_persistence_allowed", False):
+            ttk.Label(box, text=SESSION_ONLY_NOTICE, wraplength=1000).pack(anchor="w")
+            return
+        if self.session_store is None:
+            ttk.Label(box, text=PERSISTENCE_OFF_NOTICE, wraplength=1000).pack(anchor="w")
+            b = ttk.Button(box, text="Save test sessions on this computer\u2026", style="Nav.TButton",
+                           command=self.show_persistence_opt_in)
+            b.pack(anchor="w", pady=2)
+            self.persistence_buttons["opt_in"] = b
+            return
+        ttk.Label(box, text=PERSISTENCE_ON_NOTICE, wraplength=1000).pack(anchor="w")
+        for key, label, cmd in (("saved", "Saved test sessions\u2026", self.show_saved_sessions),
+                                ("stop", "Stop saving for this run", self.stop_persistence)):
+            b = ttk.Button(box, text=label, style="Nav.TButton", command=cmd)
+            b.pack(anchor="w", pady=2)
+            self.persistence_buttons[key] = b
+
+    def _simple_screen(self, view: str, title: str) -> None:
+        app = self.app
+        app._clear_body()
+        app.current_view, app.current_topic = "assessment", None
+        self.view = view
+        self.action_buttons = {}
+        self._header(title)
+
+    def show_persistence_opt_in(self) -> None:
+        svc = self.app.services
+        if not getattr(svc, "session_persistence_allowed", False):
+            self.show_picker()
+            return
+        self._simple_screen("persist_opt_in", "Save test sessions on this computer?")
+        ttk.Label(self.app.body, text=PERSISTENCE_OPT_IN_TEXT.format(days=svc.settings.session_retention_days),
+                  wraplength=1000, justify="left").pack(anchor="w", pady=6)
+        row = ttk.Frame(self.app.body)
+        row.pack(anchor="w", pady=8)
+        for key, label, cmd in (("confirm_opt_in", "Turn on saving for this run", self.confirm_persistence_opt_in),
+                                ("cancel", "Cancel (keep session-only)", self.show_picker)):
+            b = ttk.Button(row, text=label, style="Nav.TButton", command=cmd)
+            b.pack(side="left", padx=(0, 8))
+            self.action_buttons[key] = b
+        self.action_buttons["cancel"].focus_set()
+
+    def confirm_persistence_opt_in(self) -> None:
+        try:
+            message = self.app.services.enable_session_persistence()
+            self._persist()
+        except SessionStoreError as exc:
+            message = f"Session saving could not be turned on: {exc}"
+        self.show_picker()
+        ttk.Label(self.app.body, text=message, wraplength=1000).pack(anchor="w", pady=4)
+
+    def stop_persistence(self) -> None:
+        self.app.services.disable_session_persistence()
+        self.persist_notice = ""
+        self.show_picker()
+
+    def show_saved_sessions(self) -> None:
+        store = self.session_store
+        if store is None:
+            self.show_picker()
+            return
+        self._simple_screen("saved_sessions", "Saved test sessions")
+        try:
+            sessions = store.list_sessions()
+        except SessionStoreError as exc:
+            ttk.Label(self.app.body, text=str(exc)).pack(anchor="w")
+            sessions = []
+        if not sessions:
+            ttk.Label(self.app.body, text="No saved test sessions.").pack(anchor="w")
+        for summ in sessions:
+            flag = "  ESCALATION RECORDED" if summ.escalated else ""
+            ttk.Label(self.app.body, text=f"{summ.pathway_id} {summ.pathway_version} \u2014 {summ.lifecycle}{flag}"
+                                          f" \u2014 last saved {summ.updated_at} (UTC), deleted automatically after"
+                                          f" {summ.expires_at} (UTC)", wraplength=1000).pack(anchor="w", pady=(6, 0))
+            row = ttk.Frame(self.app.body)
+            row.pack(anchor="w")
+            for key, label, cmd in (("resume", "Resume", lambda i=summ.session_id: self.resume_saved(i)),
+                                    ("delete", "Delete\u2026", lambda i=summ.session_id: self.confirm_delete(i))):
+                b = ttk.Button(row, text=label, style="Nav.TButton", command=cmd)
+                b.pack(side="left", padx=(0, 8))
+                self.action_buttons[f"{key}:{summ.session_id}"] = b
+        row = ttk.Frame(self.app.body)
+        row.pack(anchor="w", pady=10)
+        if sessions:
+            b = ttk.Button(row, text="Delete all saved sessions\u2026", style="Nav.TButton",
+                           command=lambda: self.confirm_delete(None))
+            b.pack(side="left", padx=(0, 8))
+            self.action_buttons["delete_all"] = b
+        b = ttk.Button(row, text="Back", style="Nav.TButton", command=self.show_picker)
+        b.pack(side="left")
+        self.action_buttons["back"] = b
+        b.focus_set()
+
+    def confirm_delete(self, session_id: Optional[str]) -> None:
+        what = "all saved test sessions" if session_id is None else "this saved test session"
+        self._simple_screen("confirm_delete", f"Delete {what}?")
+        ttk.Label(self.app.body, text="Deleting removes the data from the app's session file and compacts it. It "
+                                      "cannot guarantee physical erasure from the disk (for example on SSDs) or from "
+                                      "backups.", wraplength=1000, justify="left").pack(anchor="w", pady=6)
+        row = ttk.Frame(self.app.body)
+        row.pack(anchor="w", pady=8)
+        for key, label, cmd in (("confirm_delete", f"Delete {what}", lambda: self.delete_saved(session_id)),
+                                ("cancel", "Cancel", self.show_saved_sessions)):
+            b = ttk.Button(row, text=label, style="Nav.TButton", command=cmd)
+            b.pack(side="left", padx=(0, 8))
+            self.action_buttons[key] = b
+        self.action_buttons["cancel"].focus_set()
+
+    def delete_saved(self, session_id: Optional[str]) -> None:
+        store = self.session_store
+        if store is None:
+            self.show_picker()
+            return
+        try:
+            n = store.delete_all() if session_id is None else int(store.delete(session_id))
+            message = f"Deleted {n} saved session(s)."
+        except SessionStoreError as exc:
+            message = str(exc)
+        self.show_saved_sessions()
+        ttk.Label(self.app.body, text=message).pack(anchor="w")
+
+    def resume_saved(self, session_id: str) -> None:
+        store = self.session_store
+        if store is None:
+            self.show_picker()
+            return
+        result = store.load(session_id)
+        if result.state is not None and not result.read_only:
+            self._state = result.state
+            self.readonly_result = None
+            self.error_text = ""
+            self.reassess_question = None
+            self.correction_question = None
+            self.notice_text = result.message
+            self.render()
+            return
+        self.readonly_result = result
+        self._simple_screen("saved_readonly", "Saved test session (read-only)")
+        tk.Label(self.app.body, text=result.message, bg="#FFFFFF", fg="#000000", font=self.app.fonts["heading"],
+                 anchor="w", justify="left", wraplength=1000, relief="solid", bd=2, padx=8,
+                 pady=6).pack(side="top", fill="x", pady=6)
+        escalations = recorded_escalations(result.events)
+        if escalations:
+            tk.Label(self.app.body, text="\u26a0 Escalations recorded in this session: " + ", ".join(escalations),
+                     bg="#B00020", fg="#FFFFFF", font=self.app.fonts["banner"], anchor="w", justify="left",
+                     padx=8, pady=6, wraplength=1000).pack(side="top", fill="x", pady=(0, 6))
+        if result.events:
+            ttk.Label(self.app.body, text="Recorded events: " + ", ".join(
+                f"{ev.get('seq')}:{ev.get('action')}" for ev in result.events), wraplength=1000,
+                justify="left").pack(anchor="w")
+        b = ttk.Button(self.app.body, text="Back", style="Nav.TButton", command=self.show_saved_sessions)
+        b.pack(anchor="w", pady=8)
+        self.action_buttons["back"] = b
+        b.focus_set()
 
     # -- reassessment ------------------------------------------------------------
     def show_reassess_menu(self) -> None:
@@ -548,6 +778,7 @@ class AssessmentScreen:
 
     def open_correction(self, question_id: str) -> None:
         self.correction_question = question_id
+        self.correction_reason_var = None  # each correction needs its own explicit reason
         self.error_text = ""
         self.render()
 
@@ -573,12 +804,18 @@ class AssessmentScreen:
                               variable=self.retract_var)
         rcb.pack(anchor="w", pady=(2, 4))
         self.action_buttons["retract"] = rcb
-        ttk.Label(app.body, text="Reason for the correction (required):").pack(anchor="w")
-        self.correction_reason_var = tk.StringVar(master=app.root, value="")
-        entry = ttk.Entry(app.body, textvariable=self.correction_reason_var, width=70, font=app.fonts["body"])
-        entry.pack(anchor="w", pady=(0, 4))
-        entry.bind("<Return>", lambda e: self.submit_correction())
-        self.reason_entry = entry
+        ttk.Label(app.body, text="Reason for the correction (required, choose one):").pack(anchor="w")
+        previous_code = self.correction_reason_var.get() if self.correction_reason_var is not None else ""
+        self.correction_reason_var = tk.StringVar(master=app.root,
+                                                  value=previous_code if previous_code in REASON_CODES else "")
+        self.reason_widgets = []
+        for code in REASON_CODES:
+            rb = ttk.Radiobutton(app.body, text=REASON_LABELS[code], value=code, variable=self.correction_reason_var)
+            rb.pack(anchor="w")
+            rb.bind("<Return>", lambda e: self.submit_correction())
+            self.reason_widgets.append(rb)
+            self.action_buttons[f"reason:{code}"] = rb
+        ttk.Label(app.body, text=IDENTITY_NOTICE, wraplength=1000, justify="left").pack(anchor="w", pady=(4, 0))
         if self.error_text:
             ttk.Label(app.body, text=self.error_text, foreground="#8B0000").pack(anchor="w", pady=4)
         row = ttk.Frame(app.body)
@@ -590,9 +827,10 @@ class AssessmentScreen:
         c.pack(side="left")
         self.action_buttons["cancel"] = c
 
-    def set_correction_reason(self, text: str) -> None:
-        if self.correction_reason_var is not None:
-            self.correction_reason_var.set(text)
+    def set_correction_reason(self, code: str) -> None:
+        """Select one of the structured reason codes (same as clicking its radio button)."""
+        if self.correction_reason_var is not None and code in REASON_CODES:
+            self.correction_reason_var.set(code)
 
     def submit_correction(self) -> None:
         if self.correction_question is None or self._state is None:
@@ -602,25 +840,27 @@ class AssessmentScreen:
             value, problem = RETRACT, None
         else:
             value, problem = self._read_answer()
-        if not problem and not reason.strip():
-            problem = "Enter a reason for the correction."
+        if not problem and reason not in REASON_CODES:
+            problem = "Choose a reason for the correction."
         if problem:
             self.error_text = problem
             self.render()
             return
         self.request_correction(self.correction_question, value, reason)
 
-    def request_correction(self, question_id: str, value: Any, reason: str) -> None:
+    def request_correction(self, question_id: str, value: Any, reason_code: str) -> None:
         """Ask the engine for an audited correction and show its decision."""
         if self._state is None:
             return
         try:
-            result = self.engine.request_correction(self._state, question_id, value, reason, CORRECTION_ACTOR)
+            result = self.engine.request_correction(self._state, question_id, value, reason_code,
+                                                   CORRECTION_ACTOR)
         except MenaMedicalError as exc:
             self.error_text = str(exc)
             self.render()
             return
         self._state = result.state
+        self._persist()
         self.last_correction = result
         self.correction_question = None
         self.error_text = ""
@@ -629,8 +869,11 @@ class AssessmentScreen:
             parts.append("Still active: " + ", ".join(result.still_active) + ".")
         if result.newly_triggered:
             parts.append("Newly triggered: " + ", ".join(result.newly_triggered) + ".")
-        if result.resolved:
-            parts.append("Resolved by the engine: " + ", ".join(result.resolved) + ".")
+        if result.cleared:
+            parts.append("Cleared by the engine after correcting an input error: " + ", ".join(result.cleared) + ".")
+        if result.retained:
+            parts.append("Kept active by its clearance policy or the chosen reason: "
+                         + ", ".join(result.retained) + ".")
         self.notice_text = " ".join(parts)
         self.render()
 

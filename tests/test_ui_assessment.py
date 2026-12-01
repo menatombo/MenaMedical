@@ -40,8 +40,8 @@ class EngineSpy:
         def wrapper(*args, **kwargs):
             self.calls.append(name)
             result = target(*args, **kwargs)
-            if name in ("start", "submit", "reassess", "reset", "restart_on_current", "correct",
-                        "clear_escalation"):
+            if name in ("start", "submit", "reassess", "reset", "restart_on_current",
+                        "acknowledge_escalation", "restore"):
                 self.returned.append(result)
             elif name == "request_correction":
                 self.returned.append(result.state)

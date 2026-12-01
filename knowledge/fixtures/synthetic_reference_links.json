@@ -3,7 +3,7 @@
   "fixture_set": "mena-medical-synthetic-reference-links",
   "content_class": "synthetic",
   "is_synthetic": true,
-  "notice": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE. Fictional reference entries and links used only to test offline reference navigation from synthetic assessment findings. The link to 'synthetic.protocol.plant_unsure' deliberately has no reference entry, to exercise the explicit missing-reference message.",
+  "notice": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE. Fictional reference entries and links used only to test offline reference navigation from synthetic assessment findings. Every substantive end point and every escalation is covered; missing-reference handling is exercised by tests that simulate drift after a validated load.",
   "release_id": "synthetic-dev-0001",
   "protocol_references": [
     {
@@ -67,6 +67,20 @@
       "protocol_version": "1.0.0-synthetic",
       "title": "[SYNTHETIC] Pretend waiting reference",
       "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Fictional placeholder for the pretend waiting end point. Test keyword: amber-pebble.",
+      "source_revision": "synthetic-fixture-r1"
+    },
+    {
+      "reference_id": "synthetic.protocol.plant_unsure",
+      "protocol_version": "1.0.0-synthetic",
+      "title": "[SYNTHETIC] Pretend unsure reference",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Fictional placeholder for the pretend unsure end point. Test keyword: grey-thimble.",
+      "source_revision": "synthetic-fixture-r1"
+    },
+    {
+      "reference_id": "synthetic.protocol.plant_soggy",
+      "protocol_version": "1.0.0-synthetic",
+      "title": "[SYNTHETIC] Pretend soggy soil reference",
+      "body": "SYNTHETIC TEST FIXTURE — NOT MEDICAL GUIDANCE — Fictional placeholder for the pretend soggy soil escalation. Test keyword: teal-acorn.",
       "source_revision": "synthetic-fixture-r1"
     }
   ],
@@ -147,6 +161,15 @@
       "pathway_id": "synthetic.houseplant_watering",
       "version": "1.0.0-synthetic",
       "finding_kind": "terminal",
+      "finding_id": "c_purple",
+      "reference_id": "synthetic.protocol.plant_purple",
+      "protocol_version": "1.0.0-synthetic",
+      "sort_order": 1
+    },
+    {
+      "pathway_id": "synthetic.houseplant_watering",
+      "version": "1.0.0-synthetic",
+      "finding_kind": "terminal",
       "finding_id": "t_water",
       "reference_id": "synthetic.protocol.plant_water",
       "protocol_version": "1.0.0-synthetic",
@@ -169,6 +192,16 @@
       "reference_id": "synthetic.protocol.plant_unsure",
       "protocol_version": "1.0.0-synthetic",
       "sort_order": 1
+    },
+    {
+      "pathway_id": "synthetic.houseplant_watering",
+      "version": "1.0.0-synthetic",
+      "finding_kind": "escalation",
+      "finding_id": "esc_soggy",
+      "reference_id": "synthetic.protocol.plant_soggy",
+      "protocol_version": "1.0.0-synthetic",
+      "sort_order": 1
     }
-  ]
+  ],
+  "coverage_exceptions": []
 }

@@ -14,7 +14,7 @@ from mena_medical.db.content_admin import withdraw_pathway
 from mena_medical.db.fixtures import _insert_pathway
 from mena_medical.errors import (InvalidTransitionError, KnowledgeStoreError, PathwayNotCurrentError,
                                  PathwayUnavailableError)
-from tests.helpers import robot_definition
+from tests.helpers import operator, robot_definition
 from tests.test_repository_search import loaded_db
 
 ROBOT = ("synthetic.robot_maintenance", "1.0.0-synthetic")
@@ -149,13 +149,16 @@ class ActiveSessionTests(unittest.TestCase):
         self.assertIn("withdrawn", ev.content_notice)
         for op in (lambda: self.e.submit(restored, "c_sandbox", True),
                    lambda: self.e.reassess(restored, {"q_power": "off"}),
-                   lambda: self.e.correct(restored, "q_beeps", 2, "r", "a"),
-                   lambda: self.e.clear_escalation(restored, "esc_beeps", "r", "a"),
+                   lambda: self.e.resolve_escalation(restored, "esc_beeps", "changed_circumstances", operator()),
+                   lambda: self.e.dismiss_escalation(restored, "esc_beeps", "other_unspecified", operator()),
                    lambda: self.e.reset(restored)):
             with self.assertRaises(PathwayNotCurrentError):
                 op()
         with self.assertRaises(PathwayNotCurrentError):
             self.e.restart_on_current(restored)
+        blocked = self.e.request_correction(restored, "q_beeps", 2, "accidental_selection", operator())
+        self.assertEqual(blocked.outcome, "blocked")
+        self.assertEqual(blocked.state.active_escalations, ["esc_beeps"])
 
     def test_superseded_session_requires_restart_on_current_release(self):
         s = escalated_session(self.e)

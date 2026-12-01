@@ -1,11 +1,16 @@
 """UI tests for the audited correction flow and offline reference navigation.
 The UI may only request corrections and display engine results; it never
-clears an escalation. Synthetic, nonmedical content only."""
+clears an escalation. Synthetic, nonmedical content only.
+
+Adjusted in round 2: the free-text reason field became structured reason-code
+radio buttons, and the missing-reference case is simulated after a validated
+load (the shipped link package must be complete to load)."""
 
 import unittest
 
 from mena_medical.assessment.definition import UNKNOWN
 from mena_medical.db.content_admin import withdraw_pathway
+from tests.helpers import simulate_missing_reference
 from tests.test_gui_smoke import _tk_usable
 from tests.test_ui_assessment import PLANT, ROBOT, UiAssessmentBase
 
@@ -22,7 +27,7 @@ class CorrectionUiTests(UiAssessmentBase):
         self.a.reassess("q_glitter", True)
         self.assertTrue(self.a.evaluation.escalated)
 
-    def correct_via_form(self, qid, value, reason="pretend typo", retract=False):
+    def correct_via_form(self, qid, value, reason="accidental_selection", retract=False):
         self.a.action_buttons["correct"].invoke()
         self.assertEqual(self.a.view, "correct_menu")
         self.assert_warnings("correction menu")
@@ -33,7 +38,8 @@ class CorrectionUiTests(UiAssessmentBase):
             self.a.retract_var.set(True)
         else:
             self.a.choose(value)
-        self.a.set_correction_reason(reason)
+        if reason is not None:
+            self.a.set_correction_reason(reason)
         self.a.action_buttons["record_correction"].invoke()
         self.root.update_idletasks()
 
@@ -62,9 +68,12 @@ class CorrectionUiTests(UiAssessmentBase):
     def test_reason_required_and_nothing_sent(self):
         self.escalate_both()
         n = len(self.spy.calls)
-        self.correct_via_form("q_beeps", 3, reason="   ")
+        self.correct_via_form("q_beeps", 3, reason=None)
         self.assertEqual(self.a.view, "correct")
-        self.assertIn("Enter a reason", self.text())
+        self.assertIn("Choose a reason", self.text())
+        self.assertNotIn("request_correction", self.spy.calls[n:])
+        self.a.set_correction_reason("free text is not a code")  # ignored: only listed codes can be chosen
+        self.a.action_buttons["record_correction"].invoke()
         self.assertNotIn("request_correction", self.spy.calls[n:])
 
     def test_retraction_keeps_escalation(self):
@@ -149,6 +158,7 @@ class ReferenceUiTests(UiAssessmentBase):
         self.assertEqual(self.a.evaluation.current_node, "q_beeps")
 
     def test_missing_reference_message(self):
+        simulate_missing_reference(self.services.conn, "synthetic.protocol.plant_unsure")
         self.a.start(*PLANT)
         self.answer(UNKNOWN)
         self.answer(False)

@@ -22,7 +22,7 @@ from .content.repository import ContentRepository
 from .db.connection import MEMORY, open_database
 from .db.fixtures import load_synthetic_fixtures
 from .db.migrations import migrate
-from .errors import MenaMedicalError
+from .errors import MenaMedicalError, SessionStoreError
 from .inference.adapter import InferenceAdapter, build_inference_adapter
 from .paths import AppPaths
 
@@ -36,6 +36,7 @@ class StatusReport:
     content_class: str = "synthetic"
     development_build: bool = True
     warnings: List[str] = field(default_factory=list)
+    session_persistence: str = "Session persistence: off (sessions are kept only in memory)."
 
     def summary(self) -> str:
         if not self.reference_ready:
@@ -61,6 +62,56 @@ class AppServices:
         self.app_name = APP_NAME
         self.app_version = APP_VERSION
         self.build_kind = BUILD_KIND
+        self.session_store = None  # created only after config *and* on-screen opt-in
+
+    # -- optional session persistence (off by default) ------------------------------
+    @property
+    def session_persistence_allowed(self) -> bool:
+        """True only if config allows it and assessments are available. Allowing
+        is not enabling: the operator must still opt in on screen."""
+        return bool(self.settings.session_persistence_enabled and self.engine is not None
+                    and self.repository is not None)
+
+    def _open_session_store(self, create: bool):
+        from .sessions import SessionStore
+        return SessionStore.open(self.paths.session_database_file, self.engine,
+                                 self.repository.pathway_definition_sha256, content_class=self.gate.content_class,
+                                 retention_days=self.settings.session_retention_days, create=create)
+
+    def enable_session_persistence(self) -> str:
+        """Called only after the on-screen opt-in. Returns a message; raises
+        SessionStoreError (the session simply stays in memory)."""
+        if not self.session_persistence_allowed:
+            raise SessionStoreError("Session persistence is disabled in the configuration.")
+        if self.session_store is None:
+            self.session_store = self._open_session_store(create=True)
+        return (f"Test sessions will be saved on this computer for up to {self.settings.session_retention_days} "
+                "days, unless deleted sooner.")
+
+    def disable_session_persistence(self) -> None:
+        if self.session_store is not None:
+            self.session_store.close()
+            self.session_store = None
+
+    def _housekeep_sessions(self) -> None:
+        """Purge expired saved sessions at startup, even if persistence is now
+        disabled in config, so nothing is retained indefinitely. Never creates a
+        store; a damaged or incompatible store is reported and left untouched."""
+        if self.engine is None or self.repository is None or not self.paths.session_database_file.exists():
+            return
+        try:
+            store = self._open_session_store(create=False)
+        except SessionStoreError as exc:
+            self.status.warnings.append(f"Saved sessions are unavailable: {exc}")
+            return
+        try:
+            removed = store.purge_expired()
+            if removed:
+                self.status.warnings.append(f"{removed} expired saved session(s) were deleted.")
+        except SessionStoreError as exc:
+            self.status.warnings.append(f"Saved sessions are unavailable: {exc}")
+        finally:
+            store.close()
 
     @classmethod
     def create(cls, paths: Optional[AppPaths] = None, settings: Optional[Settings] = None,
@@ -119,10 +170,17 @@ class AppServices:
                 status.database_location = location
 
         inference = build_inference_adapter(paths.default_model_file, settings.ai_assistant_enabled)
-        return cls(paths, settings, gate, conn, repository, engine, inference, status)
+        if settings.session_persistence_enabled:
+            status.session_persistence = (
+                "Session persistence: allowed by configuration; off until the operator opts in on screen "
+                f"(retention {settings.session_retention_days} days).")
+        services = cls(paths, settings, gate, conn, repository, engine, inference, status)
+        services._housekeep_sessions()
+        return services
 
     def close(self) -> None:
         try:
+            self.disable_session_persistence()
             self.inference.shutdown()
         finally:
             if self.conn is not None:

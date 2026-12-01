@@ -8,18 +8,28 @@
   escalation whose predicate is UNKNOWN triggers only if its definition says
   ``on_unknown: "escalate"`` (a clinical-review decision); with ``"flag"`` it
   is reported as an unresolved check.
-* Later answers and reassessment never clear escalations. ``correct`` (the
-  low-level primitive) never clears them either. ``request_correction`` is the
-  audited correction workflow: it keeps the original answer and escalation
-  events untouched, appends a separate ``correct`` event (time, reason, actor,
-  prior and new values), then re-evaluates through this engine. Only the
-  engine may then resolve an escalation, and only one whose condition refers
-  to a corrected question and is now definitely FALSE. Escalations that are
-  TRUE or UNKNOWN (including unknown, missing or retracted answers) stay
-  active. If re-evaluation fails, nothing but a ``correction_failed`` event is
-  recorded and the escalation state is unchanged. ``clear_escalation``
-  (reasoned, attributed, audited) refuses while a condition holds or is
-  unresolved. The UI has no path to either clearing operation.
+* Four distinct, separately audited operations (never interchangeable):
+  - correction of an erroneous input (``request_correction``): a separate
+    ``correct`` event; the engine re-evaluates and may clear an escalation
+    (``escalation_cleared_by_correction``) only if the reason code says the
+    input was erroneous, the condition's own ``clearance`` policy is
+    ``auto_on_correction``, the condition refers to a corrected question and it
+    is now definitely FALSE;
+  - resolution of a previously valid finding (``resolve_escalation``): explicit,
+    refused while the condition is TRUE or UNKNOWN and for not-auto-clearable
+    conditions (``escalation_resolved``);
+  - acknowledgment (``acknowledge_escalation``): records that the escalation was
+    seen and **never** clears it (``escalation_acknowledged``);
+  - dismissal (``dismiss_escalation``): only where the condition itself declares
+    a protocol-defined dismissal policy (``escalation_dismissed``). No UI path and
+    no global setting can reach or weaken it.
+  Original answers and escalation events always remain in the audit history.
+  Unknown, missing or retracted answers never count as negative findings. If
+  re-evaluation fails, only ``correction_failed`` is recorded and escalation state
+  is unchanged.
+* Actors are structured (``audit.Actor``); today only an unauthenticated local
+  operator exists and the audit trail is not verified identity. Reasons are
+  structured codes; no free text is stored.
 * Pathway versions are re-checked on every operation. A withdrawn or
   superseded version blocks progression; the session keeps its escalation
   flags and must be restarted on the current release (see
@@ -40,11 +50,12 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from ..errors import (InvalidAnswerError, InvalidTransitionError, PathwayDefinitionError, PathwayNotCurrentError,
                       PathwayUnavailableError, StateValidationError, TerminalStateError)
-from .definition import UNKNOWN, Escalation, Node, Pathway, Truth
+from .audit import (ERRONEOUS_INPUT_REASONS, REASON_CODES, RESOLUTION_REASONS, Actor, check_reason_code)
+from .definition import DISMISSAL_PROTOCOL, UNKNOWN, Escalation, Node, Pathway, Truth
 
 STATUS_IN_PROGRESS = "in_progress"
 STATUS_COMPLETE = "complete"
-STATE_FORMAT = 1
+STATE_FORMAT = 2  # 2: structured actors, reason codes, four escalation operations
 
 CONTENT_ACTIVE = "active"
 CONTENT_WITHDRAWN = "withdrawn"
@@ -56,8 +67,6 @@ RETRACT = None  # ``request_correction(..., answer=RETRACT)`` withdraws a record
 CORRECTION_APPLIED = "applied"
 CORRECTION_FAILED = "failed"
 CORRECTION_BLOCKED = "blocked"
-POLICY_RESOLVE = "resolve"  # engine may resolve escalations a correction disproves (default)
-POLICY_RETAIN = "retain"    # corrections never resolve escalations; clear_escalation is required
 MAX_TEXT = 2000
 _SESSION_ID = re.compile(r"^[0-9a-f]{32}$")
 
@@ -92,11 +101,13 @@ _EVENT_KEYS = {
     "transition_unresolved": {"from_node", "priority", "questions"},
     "escalation_triggered": {"escalation_id", "reason", "basis"},
     "reassess": {"changes", "previous"},
-    "correct": {"changes", "previous", "reason", "actor"},
-    "escalation_cleared": {"escalation_id", "reason", "actor"},
-    "escalation_resolved": {"escalation_id", "reason", "basis", "correction_seq"},
-    "correction_reevaluated": {"correction_seq", "still_active", "resolved", "newly_triggered"},
-    "correction_failed": {"question_id", "requested", "previous", "reason", "actor", "failure"},
+    "correct": {"changes", "previous", "reason_code", "actor"},
+    "escalation_cleared_by_correction": {"escalation_id", "basis", "correction_seq"},
+    "correction_reevaluated": {"correction_seq", "still_active", "cleared", "retained", "newly_triggered"},
+    "correction_failed": {"question_id", "requested", "previous", "reason_code", "actor", "failure"},
+    "escalation_resolved": {"escalation_id", "basis", "reason_code", "actor"},
+    "escalation_acknowledged": {"escalation_id", "actor"},
+    "escalation_dismissed": {"escalation_id", "policy", "reason_code", "actor"},
     "reset_from": {"previous_session", "previous_active_escalations", "previous_answer_count"},
     "restarted_from": {"previous_session", "previous_version", "previous_active_escalations",
                        "previous_escalation_reasons", "content_state"},
@@ -138,11 +149,21 @@ def _check_event(i: int, ev: Any) -> Dict[str, Any]:
     if type(ev["seq"]) is not int or ev["seq"] != i + 1:
         raise _bad(f"audit[{i}] sequence number is wrong.")
     _check_str(ev["at"], f"audit[{i}].at")
-    for key in ("question_id", "escalation_id", "reason", "actor", "previous_session", "previous_version",
+    for key in ("question_id", "escalation_id", "reason", "previous_session", "previous_version",
                 "from_node", "content_state"):
         if key in ev:
             _check_str(ev[key], f"audit[{i}].{key}")
-    allowed_basis = ("false",) if action == "escalation_resolved" else ("true", "unknown")
+    if "actor" in ev:
+        try:
+            Actor.from_value(ev["actor"])
+        except InvalidTransitionError as exc:
+            raise _bad(f"audit[{i}].actor is invalid.") from exc
+    if "reason_code" in ev and ev["reason_code"] not in REASON_CODES:
+        raise _bad(f"audit[{i}].reason_code is invalid.")
+    if "policy" in ev and ev["policy"] != DISMISSAL_PROTOCOL:
+        raise _bad(f"audit[{i}].policy is invalid.")
+    allowed_basis = ("false",) if action in ("escalation_cleared_by_correction", "escalation_resolved") \
+        else ("true", "unknown")
     if "basis" in ev and ev["basis"] not in allowed_basis:
         raise _bad(f"audit[{i}].basis is invalid.")
     if "correction_seq" in ev and (type(ev["correction_seq"]) is not int or not 1 <= ev["correction_seq"] <= i):
@@ -157,7 +178,7 @@ def _check_event(i: int, ev: Any) -> Dict[str, Any]:
     if "previous_answer_count" in ev and type(ev["previous_answer_count"]) is not int:
         raise _bad(f"audit[{i}].previous_answer_count must be an integer.")
     for key in ("questions", "previous_active_escalations", "previous_escalation_reasons", "still_active",
-                "resolved", "newly_triggered"):
+                "cleared", "retained", "newly_triggered"):
         if key in ev:
             _check_str_list(ev[key], f"audit[{i}].{key}")
     if "answer" in ev:
@@ -261,6 +282,8 @@ class Evaluation:
     # Findings that may carry reference links: ("terminal", node_id) and ("escalation", escalation_id),
     # identified by stable ids only (never display strings).
     findings: Tuple[Tuple[str, str], ...] = ()
+    acknowledged_escalations: Tuple[str, ...] = ()
+    not_auto_clearable_escalations: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -272,9 +295,10 @@ class CorrectionResult:
     state: "AssessmentState"
     outcome: str  # CORRECTION_APPLIED, CORRECTION_FAILED or CORRECTION_BLOCKED
     still_active: Tuple[str, ...] = ()
-    resolved: Tuple[str, ...] = ()
+    cleared: Tuple[str, ...] = ()
     newly_triggered: Tuple[str, ...] = ()
     message: str = ""
+    retained: Tuple[str, ...] = ()  # condition FALSE, but kept (policy or non-erroneous reason code)
 
     @property
     def applied(self) -> bool:
@@ -284,6 +308,13 @@ class CorrectionResult:
 # ---------------------------------------------------------------------------
 # Engine
 # ---------------------------------------------------------------------------
+def recorded_escalations(events) -> List[str]:
+    """Escalation ids triggered in an audit event list (read-only helper for
+    displaying stored sessions; never used to change state)."""
+    return [ev.get("escalation_id") for ev in events
+            if isinstance(ev, dict) and ev.get("action") == "escalation_triggered"]
+
+
 class AssessmentEngine:
     """Interprets validated ``Pathway`` objects.
 
@@ -296,13 +327,11 @@ class AssessmentEngine:
     ``AppServices`` always supplies ``ContentRepository.pathway_status``)."""
 
     def __init__(self, pathway_loader: Callable[[str, str], Pathway],
-                 status_provider: Optional[Callable[[str, str], PathwayStatus]] = None,
-                 correction_policy: str = POLICY_RESOLVE):
-        if correction_policy not in (POLICY_RESOLVE, POLICY_RETAIN):
-            raise ValueError("correction_policy must be 'resolve' or 'retain'.")
+                 status_provider: Optional[Callable[[str, str], PathwayStatus]] = None):
+        # Deliberately no global clearance/correction setting: clearance is a
+        # per-condition property of the pathway definition.
         self._load = pathway_loader
         self._status = status_provider
-        self.correction_policy = correction_policy
         self._cache: Dict[Tuple[str, str], Pathway] = {}
 
     # -- cache and content status ----------------------------------------------
@@ -406,10 +435,15 @@ class AssessmentEngine:
             return "unknown"
         return None
 
+    @staticmethod
+    def _dismissed(state: AssessmentState) -> set:
+        return {ev["escalation_id"] for ev in state.audit if ev["action"] == "escalation_dismissed"}
+
     def _newly_triggered(self, pathway: Pathway, state: AssessmentState, answers: Mapping[str, Any]):
         out = []
+        dismissed = self._dismissed(state)
         for e in pathway.escalations_by_priority():
-            if e.escalation_id in state.active_escalations:
+            if e.escalation_id in state.active_escalations or e.escalation_id in dismissed:
                 continue
             basis = self._triggers(e, answers)
             # An on_unknown="escalate" rule fires on UNKNOWN only once one of its
@@ -517,44 +551,32 @@ class AssessmentEngine:
         re-checked; active escalations remain."""
         return self._change_answers(state, observations, "reassess")
 
-    def correct(self, state: AssessmentState, question_id: str, answer: Any, reason: str,
-                actor: str) -> AssessmentState:
-        """Audited correction of an earlier answer (it was recorded wrongly)."""
-        question_id = self._check_qid(question_id)
-        if not isinstance(reason, str) or not reason.strip() or not isinstance(actor, str) or not actor.strip():
-            raise InvalidTransitionError("A correction needs a reason and who made it.")
-        if question_id not in state.answers:
-            raise InvalidTransitionError("Only a previously answered question can be corrected.")
-        return self._change_answers(state, {question_id: answer}, "correct", reason=reason, actor=actor)
-
-    # -- audited correction workflow ---------------------------------------------
-    def request_correction(self, state: AssessmentState, question_id: str, answer: Any, reason: str,
-                           actor: str) -> CorrectionResult:
+    # -- 1. correction of an erroneous input ----------------------------------------
+    def request_correction(self, state: AssessmentState, question_id: str, answer: Any, reason_code: str,
+                           actor: Any) -> CorrectionResult:
         """Audited correction of a recorded answer, re-evaluated by this engine.
 
-        Input problems (no reason/actor, a question that was never answered, an
-        answer the question does not accept, an unchanged answer) raise and
-        record nothing. Otherwise a ``CorrectionResult`` is returned and the
-        original answer/escalation events are never modified:
+        Input problems (unknown reason code, invalid actor, a question never
+        answered, an answer the question does not accept, an unchanged answer)
+        raise and record nothing. Otherwise a ``CorrectionResult`` is returned;
+        the original answer and escalation events are never modified:
 
-        * applied: a ``correct`` event (prior and new values, reason, actor,
-          timestamp) is appended, escalation conditions are re-evaluated, and a
-          ``correction_reevaluated`` summary event is appended. An escalation is
-          resolved (``escalation_resolved``) only if its condition refers to a
-          corrected question and is now definitely FALSE and the policy is
-          ``resolve``. TRUE or UNKNOWN conditions keep it active, so unknown,
-          missing or retracted answers never count as negative findings.
-        * blocked / failed: the content is no longer current, or re-evaluation
-          raised. Only a ``correction_failed`` event is appended; answers and
-          escalation state are exactly as before.
+        * applied: a ``correct`` event (prior and new values, reason code,
+          actor, timestamp) is appended and the escalations are re-evaluated.
+          An escalation is cleared (``escalation_cleared_by_correction``) only
+          if (a) the reason code is an erroneous-input code, (b) the condition's
+          clearance policy is ``auto_on_correction``, (c) its condition refers
+          to the corrected question and (d) it is now definitely FALSE.
+          Otherwise it stays active (listed as ``retained`` when only (a) or (b)
+          prevented clearing). TRUE or UNKNOWN always keeps it.
+        * blocked / failed: content not current, or re-evaluation raised. Only
+          a ``correction_failed`` event is appended; nothing else changes.
 
         ``answer=RETRACT`` (None) withdraws the recorded answer (it becomes
         missing information)."""
         question_id = self._check_qid(question_id)
-        if not isinstance(reason, str) or not reason.strip() or not isinstance(actor, str) or not actor.strip():
-            raise InvalidTransitionError("A correction needs a reason and who made it.")
-        if len(reason) > MAX_TEXT or len(actor) > MAX_TEXT:
-            raise InvalidTransitionError("The correction reason is too long.")
+        reason_code = check_reason_code(reason_code)
+        actor_d = Actor.from_value(actor).to_dict()
         if question_id not in state.answers:
             raise InvalidTransitionError("Only a previously answered question can be corrected.")
         previous = state.answers[question_id]
@@ -567,48 +589,48 @@ class AssessmentEngine:
             value = RETRACT if answer is RETRACT else self.validate_answer(node, answer)
             if value is not RETRACT and type(value) is type(previous) and value == previous:
                 raise InvalidAnswerError("The corrected answer is the same as the recorded answer.")
-            new, still, resolved, newly = self._apply_correction(pathway, state, question_id, value, previous,
-                                                                 reason, actor)
+            new, still, cleared, retained, newly = self._apply_correction(
+                pathway, state, question_id, value, previous, reason_code, actor_d)
         except InvalidAnswerError:
             raise
         except PathwayNotCurrentError as exc:
-            return self._correction_failed(state, question_id, answer, previous, reason, actor,
+            return self._correction_failed(state, question_id, answer, previous, reason_code, actor_d,
                                            CORRECTION_BLOCKED, str(exc))
         except Exception:  # any re-evaluation failure must leave escalation state untouched
             return self._correction_failed(
-                state, question_id, answer, previous, reason, actor, CORRECTION_FAILED,
+                state, question_id, answer, previous, reason_code, actor_d, CORRECTION_FAILED,
                 "The correction could not be re-evaluated. Nothing was changed; any active escalation remains.")
-        if resolved and not new.escalated:
+        if cleared and not new.escalated:
             msg = "Correction recorded. The engine re-evaluated the answers; no escalation condition remains."
         elif new.escalated:
-            msg = "Correction recorded. An escalation condition still applies, so the escalation stays active."
+            msg = "Correction recorded. An escalation still applies, so the escalation stays active."
         else:
             msg = "Correction recorded and re-evaluated."
-        return CorrectionResult(new, CORRECTION_APPLIED, still, resolved, newly, msg)
+        return CorrectionResult(new, CORRECTION_APPLIED, still, cleared, newly, msg, retained)
 
     def _apply_correction(self, pathway: Pathway, state: AssessmentState, question_id: str, value: Any,
-                          previous: Any, reason: str, actor: str):
+                          previous: Any, reason_code: str, actor_d: Dict[str, Any]):
         new = copy.deepcopy(state)
         if value is RETRACT:
             del new.answers[question_id]
         else:
             new.answers[question_id] = value
         self._audit(new, "correct", changes={question_id: value}, previous={question_id: previous},
-                    reason=reason, actor=actor)
+                    reason_code=reason_code, actor=actor_d)
         correction_seq = new.audit[-1]["seq"]
         by_id = {e.escalation_id: e for e in pathway.escalations}
-        resolved: List[str] = []
+        cleared: List[str] = []
+        retained: List[str] = []
+        erroneous = reason_code in ERRONEOUS_INPUT_REASONS
         for eid in list(new.active_escalations):
             esc = by_id[eid]  # KeyError -> failure path (state untouched)
-            if (self.correction_policy == POLICY_RESOLVE and question_id in esc.when.questions()
-                    and esc.when.evaluate3(new.answers) is Truth.FALSE):
-                resolved.append(eid)
-        for eid in resolved:
+            if question_id in esc.when.questions() and esc.when.evaluate3(new.answers) is Truth.FALSE:
+                (cleared if (erroneous and esc.auto_clearable) else retained).append(eid)
+        for eid in cleared:
             new.active_escalations.remove(eid)
             new.cleared_escalations.append(eid)
-            self._audit(new, "escalation_resolved", escalation_id=eid, basis="false", correction_seq=correction_seq,
-                        reason="Engine re-evaluation: the corrected answers no longer meet this escalation's "
-                               "condition.")
+            self._audit(new, "escalation_cleared_by_correction", escalation_id=eid, basis="false",
+                        correction_seq=correction_seq)
         newly = self._newly_triggered(pathway, new, new.answers)
         for e, basis in newly:
             new.active_escalations.append(e.escalation_id)
@@ -620,43 +642,88 @@ class AssessmentEngine:
         # else: still escalated -> stay in the critical section (sticky)
         new.path = [q for q in new.path if q in new.answers]  # a retracted answer leaves the path
         new.status = self._status_for(pathway, new.current_node)
-        still = tuple(e for e in new.active_escalations if e not in {x.escalation_id for x, _ in newly})
+        newly_ids = [e.escalation_id for e, _ in newly]
+        still = tuple(e for e in new.active_escalations if e not in newly_ids)
         self._audit(new, "correction_reevaluated", correction_seq=correction_seq, still_active=list(still),
-                    resolved=list(resolved), newly_triggered=[e.escalation_id for e, _ in newly])
+                    cleared=list(cleared), retained=list(retained), newly_triggered=newly_ids)
         self.restore(new.to_dict())  # post-condition: the result must pass full validation
-        return new, still, tuple(resolved), tuple(e.escalation_id for e, _ in newly)
+        return new, still, tuple(cleared), tuple(retained), tuple(newly_ids)
 
     def _correction_failed(self, state: AssessmentState, question_id: str, requested: Any, previous: Any,
-                           reason: str, actor: str, failure: str, message: str) -> CorrectionResult:
+                           reason_code: str, actor_d: Dict[str, Any], failure: str, message: str) -> CorrectionResult:
         new = copy.deepcopy(state)
         if not isinstance(requested, _ANSWER_VALUE) or isinstance(requested, float) or (
                 isinstance(requested, str) and len(requested) > 200):
             requested = None
         self._audit(new, "correction_failed", question_id=question_id, requested=requested, previous=previous,
-                    reason=reason, actor=actor, failure=failure)
+                    reason_code=reason_code, actor=actor_d, failure=failure)
         return CorrectionResult(new, failure, tuple(state.active_escalations), (), (), message)
 
-    def clear_escalation(self, state: AssessmentState, escalation_id: str, reason: str,
-                         actor: str) -> AssessmentState:
-        """Explicit, audited removal of one escalation flag. Refused while the
-        escalation's condition is TRUE or UNKNOWN for the recorded answers."""
-        self._require_current(state.pathway_id, state.version)
-        pathway = self.pathway(state.pathway_id, state.version)
-        if not isinstance(reason, str) or not reason.strip() or not isinstance(actor, str) or not actor.strip():
-            raise InvalidTransitionError("Clearing an escalation needs a reason and who made it.")
+    # -- 2. resolution of a previously valid finding ---------------------------------
+    def _active_escalation(self, pathway: Pathway, state: AssessmentState, escalation_id: Any) -> Escalation:
         if not isinstance(escalation_id, str) or escalation_id not in state.active_escalations:
             raise InvalidTransitionError("That escalation is not active.")
-        esc = next(e for e in pathway.escalations if e.escalation_id == escalation_id)
-        if esc.when.evaluate3(state.answers) is not Truth.FALSE:
-            raise InvalidTransitionError(
-                "The escalation condition is still present or unresolved. Correct the recorded answer first.")
-        new = copy.deepcopy(state)
-        new.active_escalations.remove(escalation_id)
-        new.cleared_escalations.append(escalation_id)
-        self._audit(new, "escalation_cleared", escalation_id=escalation_id, reason=reason, actor=actor)
+        return next(e for e in pathway.escalations if e.escalation_id == escalation_id)
+
+    def _after_removal(self, pathway: Pathway, new: AssessmentState) -> None:
         if not new.escalated:
             new.current_node, new.path = self._replay(pathway, new.answers)
             new.status = self._status_for(pathway, new.current_node)
+
+    def resolve_escalation(self, state: AssessmentState, escalation_id: str, reason_code: str,
+                           actor: Any) -> AssessmentState:
+        """Explicit resolution of a finding that was valid when recorded but
+        whose condition is now definitely FALSE (e.g. after reassessment with
+        new information). Refused while the condition is TRUE or UNKNOWN, and
+        always refused for ``not_auto_clearable`` conditions."""
+        reason_code = check_reason_code(reason_code, RESOLUTION_REASONS)
+        actor_d = Actor.from_value(actor).to_dict()
+        self._require_current(state.pathway_id, state.version)
+        pathway = self.pathway(state.pathway_id, state.version)
+        esc = self._active_escalation(pathway, state, escalation_id)
+        if not esc.auto_clearable:
+            raise InvalidTransitionError("This escalation cannot be resolved here; its condition is defined as not "
+                                         "automatically clearable.")
+        if esc.when.evaluate3(state.answers) is not Truth.FALSE:
+            raise InvalidTransitionError("The escalation condition is still present or unresolved.")
+        new = copy.deepcopy(state)
+        new.active_escalations.remove(escalation_id)
+        new.cleared_escalations.append(escalation_id)
+        self._audit(new, "escalation_resolved", escalation_id=escalation_id, basis="false", reason_code=reason_code,
+                    actor=actor_d)
+        self._after_removal(pathway, new)
+        return new
+
+    # -- 3. acknowledgment (never clears) ---------------------------------------------
+    def acknowledge_escalation(self, state: AssessmentState, escalation_id: str, actor: Any) -> AssessmentState:
+        """Record that an active escalation was seen. The escalation stays active,
+        with its banner, flags and position unchanged."""
+        actor_d = Actor.from_value(actor).to_dict()
+        pathway = self.pathway(state.pathway_id, state.version)
+        self._active_escalation(pathway, state, escalation_id)
+        new = copy.deepcopy(state)
+        self._audit(new, "escalation_acknowledged", escalation_id=escalation_id, actor=actor_d)
+        return new
+
+    # -- 4. dismissal (protocol-defined only; engine API only) -----------------------
+    def dismiss_escalation(self, state: AssessmentState, escalation_id: str, reason_code: str,
+                           actor: Any) -> AssessmentState:
+        """Dismiss an escalation only where its condition declares
+        ``dismissal: protocol_defined`` (accepted for synthetic content only,
+        pending separate clinical validation). There is no UI path to this."""
+        reason_code = check_reason_code(reason_code)
+        actor_d = Actor.from_value(actor).to_dict()
+        self._require_current(state.pathway_id, state.version)
+        pathway = self.pathway(state.pathway_id, state.version)
+        esc = self._active_escalation(pathway, state, escalation_id)
+        if esc.dismissal != DISMISSAL_PROTOCOL:
+            raise InvalidTransitionError("This escalation has no protocol-defined dismissal policy.")
+        new = copy.deepcopy(state)
+        new.active_escalations.remove(escalation_id)
+        new.cleared_escalations.append(escalation_id)
+        self._audit(new, "escalation_dismissed", escalation_id=escalation_id, policy=DISMISSAL_PROTOCOL,
+                    reason_code=reason_code, actor=actor_d)
+        self._after_removal(pathway, new)
         return new
 
     def reset(self, state: AssessmentState) -> AssessmentState:
@@ -725,11 +792,20 @@ class AssessmentEngine:
                 if ev["escalation_id"] not in esc_ids or ev["escalation_id"] in active:
                     raise _bad("audit log escalation events are inconsistent.")
                 active.append(ev["escalation_id"])
-            elif ev["action"] in ("escalation_cleared", "escalation_resolved"):
+            elif ev["action"] in ("escalation_cleared_by_correction", "escalation_resolved",
+                                  "escalation_dismissed"):
                 if ev["escalation_id"] not in active:
                     raise _bad("audit log clears an escalation that was not active.")
+                esc = next(e for e in pathway.escalations if e.escalation_id == ev["escalation_id"])
+                if ev["action"] != "escalation_dismissed" and not esc.auto_clearable:
+                    raise _bad("audit log clears a not-auto-clearable escalation.")
+                if ev["action"] == "escalation_dismissed" and esc.dismissal != DISMISSAL_PROTOCOL:
+                    raise _bad("audit log dismisses an escalation without a dismissal policy.")
                 active.remove(ev["escalation_id"])
                 cleared.append(ev["escalation_id"])
+            elif ev["action"] == "escalation_acknowledged":
+                if ev["escalation_id"] not in active:
+                    raise _bad("audit log acknowledges an escalation that was not active.")
             elif ev["action"] == "answer":
                 q = nodes.get(ev["question_id"])
                 if q is None or q.is_terminal:
@@ -772,6 +848,11 @@ class AssessmentEngine:
             raise InvalidTransitionError("The assessment state refers to an unknown step.")
         st = self.content_status(state.pathway_id, state.version)
         reasons = tuple(e.reason for e in pathway.escalations if e.escalation_id in state.active_escalations)
+        acked = tuple(dict.fromkeys(ev["escalation_id"] for ev in state.audit
+                                    if ev["action"] == "escalation_acknowledged"
+                                    and ev["escalation_id"] in state.active_escalations))
+        not_auto = tuple(e.escalation_id for e in pathway.escalations
+                         if e.escalation_id in state.active_escalations and not e.auto_clearable)
         prior = []
         for ev in state.audit:
             if ev["action"] in ("reset_from", "restarted_from"):
@@ -785,7 +866,8 @@ class AssessmentEngine:
                 pathway.pathway_id, pathway.version, node.node_id, node.node_type, notice, None, (), False,
                 state.status, state.escalated, reasons, node.critical, (), (), actions, (), pathway.is_synthetic,
                 "Progression is blocked because this content is no longer current.", st.state, notice,
-                tuple(prior), pathway.title)
+                tuple(prior), pathway.title, acknowledged_escalations=acked,
+                not_auto_clearable_escalations=not_auto)
         missing = [q for q in state.path if state.answers.get(q) == UNKNOWN]
         for ev in state.audit:
             if ev["action"] == "transition_unresolved":
@@ -802,7 +884,10 @@ class AssessmentEngine:
         else:
             actions = ["answer", "reassess", "reset"] + (["correct"] if state.answers else [])
         if state.escalated:
-            actions.append("clear_escalation")
+            actions.append("acknowledge_escalation")
+            if any(e.escalation_id in state.active_escalations and e.auto_clearable
+                   and e.when.evaluate3(state.answers) is Truth.FALSE for e in pathway.escalations):
+                actions.append("resolve_escalation")  # engine API only; not offered in the UI
         findings = self._findings(pathway, state, node)
         notice = None
         if node.is_terminal:
@@ -813,7 +898,7 @@ class AssessmentEngine:
             tuple((o.value, o.label) for o in node.options), node.allow_unknown, state.status, state.escalated,
             reasons, node.critical, tuple(dict.fromkeys(missing)), unresolved, tuple(actions), node.protocol_ids,
             pathway.is_synthetic, notice, CONTENT_ACTIVE, None, tuple(prior), pathway.title,
-            node.minimum, node.maximum, findings)
+            node.minimum, node.maximum, findings, acked, not_auto)
 
     @staticmethod
     def _findings(pathway: Pathway, state: AssessmentState, node: Node) -> Tuple[Tuple[str, str], ...]:

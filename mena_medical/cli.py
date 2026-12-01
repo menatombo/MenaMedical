@@ -28,6 +28,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"App root: {paths.root}")
             print(f"Data dir: {services.paths.data_dir}")
             print(services.status.summary())
+            print(services.status.session_persistence)
             avail = services.inference.availability()
             print(f"{avail.label} \u2014 {avail.detail}")
             for w in services.status.warnings:
@@ -50,9 +51,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"  reference navigation: opened={'yes' if ref.get('opened') else 'no'}, "
                   f"state preserved={'yes' if ref.get('state_preserved') else 'no'}, "
                   f"warnings visible={'yes' if ref.get('warnings_visible') else 'no'}")
+            print(f"  acknowledgment recorded, escalation still active: "
+                  f"{'yes' if assessment.get('acknowledged_still_active') else 'no'}")
             print(f"  audited correction: outcome={corr.get('outcome')}, now at {corr.get('node')}, "
                   f"escalated={'yes' if corr.get('escalated') else 'no'}")
             print(f"  {obs['status']}")
+            print(f"  {services.status.session_persistence}")
             print(f"  {obs['ai']}")
             return 0 if ok else 1
         run_app(services)

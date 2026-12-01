@@ -116,7 +116,20 @@ flowchart TB
   `"escalate"` — UNKNOWN escalates once one of its questions has been
   reached (audit `basis: "unknown"`); `"flag"` — UNKNOWN does not escalate but
   is listed in `Evaluation.unresolved_escalation_checks`. An escalation can be
-  cleared only when its predicate is FALSE (not UNKNOWN).
+  cleared only when its predicate is FALSE (not UNKNOWN), and only if its own
+  clearance policy allows it (below).
+* Per-condition clearance policy (never a global or user-facing setting).
+  Each escalation may declare `clearance`:
+  `auto_on_correction` (a correction of an erroneous input may clear it once
+  its condition is FALSE) or `not_auto_clearable` (no correction or resolution
+  ever clears it; it stays for the session). If `clearance` is omitted it
+  defaults to `auto_on_correction` **only for synthetic test content** and to
+  `not_auto_clearable` for anything else. This is a recorded decision: real
+  protocols will need clinically validated clearance policies. An escalation
+  may also declare `dismissal`: `not_permitted` (default) or
+  `protocol_defined`; the latter is accepted for synthetic content only. The
+  synthetic houseplant pathway includes `esc_soggy`, a not-auto-clearable test
+  condition.
 * Interface:
 
 ```python
@@ -125,10 +138,12 @@ state = engine.restore(saved_dict)                            # full structural 
 state = engine.start(workflow_id, content_version)
 state = engine.submit(state, question_id, answer)            # current question only
 state = engine.reassess(state, {question_id: answer, ...})   # situation changed
-state = engine.correct(state, question_id, answer, reason, actor)  # low-level audited primitive (never clears)
-result = engine.request_correction(state, question_id, answer_or_RETRACT, reason, actor)  # audited workflow
-state = result.state   # result.outcome: applied | blocked | failed; still_active / resolved / newly_triggered
-state = engine.clear_escalation(state, escalation_id, reason, actor)  # audited, refused while condition holds
+# Four distinct, separately audited operations (actor = structured Actor, reason = reason code)
+result = engine.request_correction(state, question_id, answer_or_RETRACT, reason_code, actor)  # 1. correction
+state = result.state   # result.outcome: applied | blocked | failed; still_active / cleared / retained / newly_triggered
+state = engine.resolve_escalation(state, escalation_id, reason_code, actor)   # 2. resolution (engine API only)
+state = engine.acknowledge_escalation(state, escalation_id, actor)            # 3. acknowledgment (never clears)
+state = engine.dismiss_escalation(state, escalation_id, reason_code, actor)   # 4. dismissal (protocol-defined only)
 state = engine.reset(state)                                   # new session, prior escalations recorded
 state = engine.restart_on_current(state)                      # superseded content: new session on current version
 engine.invalidate(pathway_id=None, version=None)              # drop cached definitions
@@ -137,24 +152,40 @@ ev = engine.evaluate(state)  # node, prompt, options, status, escalated, reasons
 links = repository.resolve_finding_references(pathway_id, version, kind, finding_id, declared_ids)
 ```
 
-* Audited correction workflow (`request_correction`): input problems (no
-  reason or actor, a question never answered, an invalid or unchanged answer)
-  raise and record nothing. Otherwise the original answer and escalation
-  events are left untouched and a separate `correct` event (timestamp,
-  reason, actor, prior and new value) is appended, followed by a
-  `correction_reevaluated` summary. The engine re-evaluates every active
-  escalation: it resolves one (`escalation_resolved`, basis `false`) only if
-  its condition refers to a corrected question **and** is now definitely
-  FALSE. TRUE or UNKNOWN conditions keep it active, so unknown, missing or
+* The four operations and their audit events:
+
+  | Operation | Purpose | Audit events | Can remove an active escalation? |
+  |---|---|---|---|
+  | Correction (`request_correction`) | An input was recorded wrongly | `correct`, then `escalation_cleared_by_correction` (per cleared id), `correction_reevaluated`; on failure only `correction_failed` | Only if the reason code is an erroneous-input code (`accidental_selection`, `misunderstood_question`, `incorrect_information`), the condition is `auto_on_correction`, refers to a corrected question and is now definitely FALSE |
+  | Resolution (`resolve_escalation`) | A finding that was valid when recorded no longer applies (new information, changed circumstances) | `escalation_resolved` | Only if the condition is definitely FALSE and `auto_on_correction`; refused for `not_auto_clearable`. Reason must be `newly_available_information`, `changed_circumstances` or `other_unspecified`. Not offered in the UI |
+  | Acknowledgment (`acknowledge_escalation`) | Someone has seen the escalation | `escalation_acknowledged` | **Never** |
+  | Dismissal (`dismiss_escalation`) | Override defined by the protocol itself | `escalation_dismissed` | Only if the condition declares `dismissal: protocol_defined` (synthetic only today). Not reachable from the UI; a dismissed escalation does not re-trigger in that session |
+
+* Correction details: input problems (unknown reason code, unstructured or
+  "verified" actor, a question never answered, an invalid or unchanged
+  answer) raise and record nothing. Otherwise the original answer and
+  escalation events are left untouched and a separate `correct` event
+  (timestamp, reason code, actor, prior and new value) is appended. TRUE or
+  UNKNOWN conditions keep an escalation active, so unknown, missing or
   withdrawn (`RETRACT`) answers are never treated as negative findings, and
   the session stays escalated while any active condition still requires it.
-  New conditions trigger as usual. The result must pass `restore()` as a
-  post-condition. If the content is not current, the outcome is `blocked`; if
-  anything raises during re-evaluation, the outcome is `failed`. In both
-  cases only a `correction_failed` event is appended and answers, position
-  and escalation state are exactly as before. A `retain` policy
-  (`AssessmentEngine(..., correction_policy="retain")`) disables
-  engine-side resolution, so only `clear_escalation` can remove a flag.
+  A FALSE condition that is kept because of its clearance policy or a
+  non-erroneous reason code is listed as `retained`. New conditions trigger as
+  usual. The result must pass `restore()` as a post-condition. If the content
+  is not current, the outcome is `blocked`; if anything raises during
+  re-evaluation, the outcome is `failed`. In both cases only a
+  `correction_failed` event is appended and answers, position and escalation
+  state are exactly as before.
+* Actors are structured: `{"kind": "unauthenticated_local_operator",
+  "label": ..., "verified": false}` (`mena_medical/assessment/audit.py`). It is
+  the only kind today and cannot be marked verified; new kinds can be added to
+  `ACTOR_KINDS` with their own verification metadata once authentication
+  exists. **The audit trail does not establish verified human identity**, and
+  the UI says so.
+* Reasons are structured codes (`accidental_selection`,
+  `misunderstood_question`, `incorrect_information`,
+  `newly_available_information`, `changed_circumstances`,
+  `other_unspecified`). No free text is collected or stored.
 * Reference navigation: `evaluate()` lists findings by stable id. The
   repository resolves them offline through `assessment_reference_links`
   (pathway, version, finding kind and id, reference id, protocol version) and
@@ -166,25 +197,28 @@ links = repository.resolve_finding_references(pathway_id, version, kind, finding
   explicit message and no text. Nothing is generated or substituted.
 
 * Escalations are evaluated before ordinary transitions, take the highest
-  priority target, and are sticky: later answers, reassessment and the
-  low-level `correct` primitive never clear them; only the engine's audited
-  correction workflow (above) or `clear_escalation` can. States are immutable from the caller's view
+  priority target, and are sticky: later answers, reassessment and
+  acknowledgment never clear them; only the engine's audited correction,
+  resolution or protocol-defined dismissal can, under the rules above. States are immutable from the caller's view
   (each call returns a new state) and serialisable (`to_dict`).
 * Restoring saved state: `AssessmentState.from_dict` checks structure — exact
-  key set, `state_format == 1`, 32-hex `session_id`, status, answer types
+  key set, `state_format == 2`, 32-hex `session_id`, status, answer types
   (str/bool/int; no float/None), unique path and flag lists, every audit event
   (known action, exact per-action key set, field types, `seq` = position,
   first event `start`). `AssessmentEngine.restore` additionally requires: the
   pathway/version loads; `current_node` exists and status matches it; answers
   are valid for their questions and equal the answers reconstructed from the
   audit log; the path holds only answered questions; escalation ids exist and
-  active/cleared flags equal a replay of the audit log; an escalated state is
+  active/cleared flags equal a replay of the audit log (clearing a
+  not-auto-clearable escalation, dismissing one without a dismissal policy,
+  acknowledging an inactive one, an unknown reason code or a "verified" actor
+  are all rejected); an escalated state is
   at a critical node; a non-escalated state has no escalation that should have
   fired and its node/path equal a deterministic replay of its answers. Any
   failure raises `StateValidationError`; no partially trusted state is ever
   returned.
-* Content currency: before every `start/submit/reassess/correct/
-  clear_escalation/reset` the engine asks the status provider whether the
+* Content currency: before every `start/submit/reassess/request_correction/
+  resolve_escalation/dismiss_escalation/reset` the engine asks the status provider whether the
   version is `active`, `withdrawn`, `superseded` or `missing` (provider errors
   or malformed results count as not active). Non-active versions are dropped
   from the cache, progression raises `PathwayNotCurrentError`, and `evaluate`
@@ -213,10 +247,16 @@ links = repository.resolve_finding_references(pathway_id, version, kind, finding
   home.
 * Correction UI: "Correct a recorded answer…" opens a list of recorded
   answers, then a form with the answer controls, a "withdraw this answer"
-  option and a required reason field (Enter submits). The UI calls only
+  option and one required reason chosen from radio buttons (the six codes;
+  there is no free-text field; Enter submits). The UI calls only
   `request_correction` and shows the engine's message and decision. It never
-  evaluates conditions, never calls `clear_escalation`, and never hides the
-  banner itself.
+  evaluates conditions and never hides the banner itself.
+* Acknowledgment UI: while escalated, "Acknowledge escalation (it stays
+  active)" calls `acknowledge_escalation`; the banner then says
+  "Acknowledged — the escalation is still active." The UI has no resolution or
+  dismissal control (enforced by an AST test). Screens that record an action
+  state that actions are recorded as an unauthenticated local operator and
+  that the audit trail does not verify who used the app.
 * Reference UI: terminal and escalated screens list "Open reference …" buttons
   for available links and visible warning lines for missing, incompatible,
   withdrawn or unlinked ones. The reference view shows the reference id,
@@ -233,9 +273,11 @@ stateDiagram-v2
   InProgress --> Escalated: escalation predicate true
   Complete --> Escalated: reassess / correct triggers escalation
   Escalated --> Escalated: submit / reassess / correct (flag stays)
-  Escalated --> InProgress: clear_escalation (audited, condition resolved)
-  Escalated --> InProgress: request_correction (engine resolves every condition; audited)
-  Escalated --> Escalated: request_correction (another condition still true/unknown, or re-evaluation failed)
+  Escalated --> Escalated: acknowledge_escalation (never clears)
+  Escalated --> InProgress: request_correction (erroneous input; every condition auto-clearable and FALSE)
+  Escalated --> Escalated: request_correction (condition true/unknown, not auto-clearable, non-erroneous reason, or failure)
+  Escalated --> InProgress: resolve_escalation (condition FALSE and auto-clearable; engine API only)
+  Escalated --> InProgress: dismiss_escalation (protocol-defined policy only; engine API only)
   InProgress --> [*]: reset (new session)
   Complete --> [*]: reset
   Escalated --> [*]: reset (prior escalation recorded)
@@ -257,6 +299,20 @@ stateDiagram-v2
   revision; one-way withdrawal trigger) and `assessment_reference_links`
   (finding to reference id and protocol version; deliberately no foreign key
   to the entries, so missing references stay representable and are reported).
+* Reference coverage is validated when a knowledge package loads
+  (`validate_link_fixtures`), and loading **fails closed**: every reference id
+  and protocol version must be well formed; every link must name an existing
+  finding and an existing reference entry with the exact protocol version
+  (unknown ids and incompatible versions are rejected); every escalation and
+  every substantive end point needs at least one link. Only administrative end
+  points (reason `cancellation`, `withdrawal` or `technical_failure`) may be
+  listed in `coverage_exceptions`; escalations, critical end points and end
+  points that declare `protocol_ids` can never be exempt. If validation fails
+  nothing is loaded and assessments are reported unavailable. The link table
+  still has no foreign key, so drift after load (a reference removed or
+  withdrawn later) is reported at runtime as `missing`/`withdrawn`; it never
+  removes or hides an escalation. Tests simulate that drift after a validated
+  load instead of shipping a broken package.
 * Migration files are split into statements with
   `sqlite3.complete_statement()` (SQLite's own tokenizer), so trigger bodies
   and semicolons inside string literals, quoted identifiers and comments are
@@ -288,6 +344,49 @@ stateDiagram-v2
   tables deferred until reviewed content exists), `sources`, `clinical_reviews`,
   `content_releases`. `contraindications` and `rag_passages` are deferred
   until reviewed content exists.
+
+## 5a. Optional session persistence (approved; off by default)
+
+* Separate SQLite file `<data dir>/sessions.sqlite3` (the data folder is
+  gitignored), never the knowledge database. Package `mena_medical/sessions/`.
+* Session-only by default. Persistence needs **both**
+  `"session_persistence_enabled": true` in config **and** an on-screen opt-in
+  for the current run (picker → "Save test sessions on this computer…" →
+  confirmation). Until then no file is created. Retention is bounded:
+  `session_retention_days` (default 7, maximum 30), fixed from creation;
+  expired sessions are purged whenever the store opens, including at startup
+  when persistence has since been disabled.
+* Schema (`store_format` 1): `store_meta` (format, codec, created);
+  `sessions` (session id, pathway id and version, stored pathway definition
+  hash, content class, state format, lifecycle, escalated flag, created /
+  updated / expires timestamps, event count, head hash, codec, snapshot and
+  snapshot hash); `session_events` (PK `(session_id, seq)`, UNIQUE
+  `event_hash`, `prev_hash`, action, payload). Triggers make events
+  append-only and reject gaps, duplicates and out-of-order sequence numbers.
+  Events form a SHA-256 hash chain over the stored bytes; load verifies the
+  chain, the count, the head and the snapshot, then runs full engine
+  `restore()`. The chain detects corruption, truncation and reordering; it is
+  not protection against someone who can rewrite the whole file.
+* Writes: one `BEGIN IMMEDIATE` transaction per save, WAL with
+  `synchronous=FULL`, `secure_delete=ON`, `temp_store=MEMORY`. A save must
+  pass engine validation and must extend (never rewrite) the stored history.
+  Interrupted writes roll back to the last committed state (tested with an
+  in-process failure and a killed writer process).
+* Load results: `ok` (restored); `protocol_mismatch` (the stored definition
+  hash differs from the loaded pathway version: events are shown read-only and
+  the session is never re-evaluated against other content); `blocked` (the
+  version is unavailable, or the session or codec format is unknown);
+  `corrupt` (integrity failure). A damaged store file or a newer storage
+  format is reported and left untouched.
+* Codec seam: every stored payload passes through a `SessionCodec`. The only
+  codec is `NullCodec` (`none-synthetic-dev`), which provides no
+  confidentiality and is refused for non-synthetic content. See
+  `SESSION_PERSISTENCE.md` for the protection investigation.
+* Deletion: delete one or all saved sessions (with confirmation), followed by
+  a WAL checkpoint and VACUUM. This is logical deletion, not guaranteed
+  physical erasure.
+* A failed save never changes the in-memory session; the screen says the
+  session continues in memory only.
 
 ## 6. Optional local LLM integration
 

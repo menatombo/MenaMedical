@@ -20,7 +20,7 @@ from pathlib import Path
 from mena_medical.assessment.definition import UNKNOWN, Truth, parse_pathway
 from mena_medical.assessment.engine import AssessmentEngine
 from mena_medical.services import AppServices
-from tests.helpers import REAL_ROOT, TempAppRoot, plant_definition, robot_definition
+from tests.helpers import REAL_ROOT, TempAppRoot, operator, plant_definition, robot_definition
 from tests.test_gui_smoke import _tk_usable
 
 PKG = REAL_ROOT / "mena_medical"
@@ -48,9 +48,10 @@ def script(e):
     s = e.submit(s, "q_power", "on")
     s = e.submit(s, "q_beeps", 16)
     s = e.reassess(s, {"q_glitter": True})
-    s = e.request_correction(s, "q_beeps", 3, "pretend", "t").state
-    s = e.request_correction(s, "q_glitter", UNKNOWN, "pretend", "t").state
-    s = e.request_correction(s, "q_glitter", False, "pretend", "t").state
+    s = e.request_correction(s, "q_beeps", 3, "accidental_selection", operator()).state
+    s = e.acknowledge_escalation(s, "esc_glitter", operator())
+    s = e.request_correction(s, "q_glitter", UNKNOWN, "misunderstood_question", operator()).state
+    s = e.request_correction(s, "q_glitter", False, "incorrect_information", operator()).state
     return s
 
 
@@ -92,11 +93,11 @@ class NoInferenceTests(unittest.TestCase):
         code = ("import sys; sys.modules['mena_medical.inference'] = None\n"
                 "from mena_medical.assessment.definition import parse_pathway\n"
                 "from mena_medical.assessment.engine import AssessmentEngine\n"
-                "from tests.helpers import robot_definition\n"
+                "from tests.helpers import operator, robot_definition\n"
                 "p = parse_pathway(robot_definition()); e = AssessmentEngine(lambda a, b: p)\n"
                 "s = e.start(p.pathway_id, p.version); s = e.submit(s, 'q_power', 'on')\n"
                 "s = e.submit(s, 'q_beeps', 16)\n"
-                "s = e.request_correction(s, 'q_beeps', 3, 'pretend', 't').state\n"
+                "s = e.request_correction(s, 'q_beeps', 3, 'accidental_selection', operator()).state\n"
                 "assert 'mena_medical.inference.adapter' not in sys.modules\n"
                 "print(s.current_node, s.escalated)\n")
         out = subprocess.run([sys.executable, "-c", code], cwd=str(REAL_ROOT), capture_output=True, text=True,
@@ -113,7 +114,8 @@ class EscalationAuthorityTests(unittest.TestCase):
             for node in ast.walk(tree):
                 if isinstance(node, ast.Attribute):
                     self.assertNotIn(node.attr, ("clear_escalation", "active_escalations", "cleared_escalations",
-                                                 "_apply_escalations", "_apply_correction", "_audit"), path.name)
+                                                 "_apply_escalations", "_apply_correction", "_audit",
+                                                 "resolve_escalation", "dismiss_escalation"), path.name)
                 if isinstance(node, (ast.Assign, ast.AugAssign)):
                     targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                     for t in targets:
@@ -125,7 +127,9 @@ class EscalationAuthorityTests(unittest.TestCase):
             if path.name == "engine.py":
                 continue
             src = path.read_text(encoding="utf-8")
-            for word in ('"escalation_triggered"', '"escalation_resolved"', '"escalation_cleared"'):
+            for word in ('"escalation_triggered"', '"escalation_resolved"', '"escalation_cleared"',
+                         '"escalation_cleared_by_correction"', '"escalation_acknowledged"',
+                         '"escalation_dismissed"'):
                 self.assertNotIn(word, src, path.name)
 
 
@@ -144,9 +148,9 @@ class UnknownNeverReassuringTests(unittest.TestCase):
         s = e.submit(s, "q_power", "on")
         s = e.submit(s, "q_beeps", 16)
         for value in (UNKNOWN, None):
-            r = e.request_correction(s, "q_beeps", value, "pretend", "t")
+            r = e.request_correction(s, "q_beeps", value, "accidental_selection", operator())
             self.assertTrue(r.state.escalated, value)
-            self.assertEqual(r.resolved, ())
+            self.assertEqual(r.cleared, ())
 
     def test_terminal_notices_are_never_reassuring(self):
         e = engine()

@@ -15,6 +15,7 @@ from typing import Mapping, Optional
 
 DATA_DIR_ENV = "MENA_MEDICAL_DATA_DIR"
 DEFAULT_DB_FILENAME = "mena_medical_dev.sqlite3"
+SESSION_DB_FILENAME = "sessions.sqlite3"
 
 
 def default_app_root() -> Path:
@@ -86,6 +87,12 @@ class AppPaths:
     @property
     def database_file(self) -> Path:
         return self.data_dir / DEFAULT_DB_FILENAME
+
+    @property
+    def session_database_file(self) -> Path:
+        """Optional, opt-in session store; separate from the knowledge database.
+        Created only when session persistence is enabled in config *and* in the UI."""
+        return self.data_dir / SESSION_DB_FILENAME
 
     @classmethod
     def discover(

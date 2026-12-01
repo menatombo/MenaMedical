@@ -31,6 +31,7 @@ _TERMINAL_KEYS = {"id", "type", "prompt", "critical", "protocol_ids"}
 _OPTION_KEYS = {"value", "label"}
 _TRANSITION_KEYS = {"from", "priority", "when", "to"}
 _ESCALATION_KEYS = {"id", "priority", "when", "target", "reason", "on_unknown"}
+_ESCALATION_OPTIONAL = {"clearance", "dismissal"}
 
 
 # ---------------------------------------------------------------------------
@@ -141,6 +142,27 @@ _EVALUATORS: Dict[str, Callable[[Predicate, Mapping[str, Any]], Truth]] = {
 }
 ALLOWED_OPERATORS = frozenset(_EVALUATORS)
 ESCALATION_ON_UNKNOWN = ("escalate", "flag")
+# Per-condition clearance policy (never a global or user-facing setting).
+#   auto_on_correction  - the engine may clear the escalation when a correction of an
+#                         erroneous input makes its condition definitely FALSE; explicit
+#                         resolution is allowed when the condition is FALSE.
+#   not_auto_clearable  - neither correction nor resolution clears it; it stays for the
+#                         session unless a protocol-defined dismissal policy exists.
+CLEARANCE_AUTO = "auto_on_correction"
+CLEARANCE_NOT_AUTO = "not_auto_clearable"
+CLEARANCE_POLICIES = (CLEARANCE_AUTO, CLEARANCE_NOT_AUTO)
+# Dismissal policy: "not_permitted" (default) or "protocol_defined". A protocol-defined
+# dismissal needs separate clinical validation, so only synthetic pathways may declare it.
+DISMISSAL_NOT_PERMITTED = "not_permitted"
+DISMISSAL_PROTOCOL = "protocol_defined"
+DISMISSAL_POLICIES = (DISMISSAL_NOT_PERMITTED, DISMISSAL_PROTOCOL)
+
+
+def default_clearance(is_synthetic: bool) -> str:
+    """Recorded decision: an omitted ``clearance`` defaults to auto_on_correction
+    only for synthetic test content; any non-synthetic pathway defaults to the
+    conservative not_auto_clearable."""
+    return CLEARANCE_AUTO if is_synthetic is True else CLEARANCE_NOT_AUTO
 
 
 # ---------------------------------------------------------------------------
@@ -191,6 +213,12 @@ class Escalation:
     reason: str
     on_unknown: str = "flag"
     when_raw: Any = field(compare=False, default=None)
+    clearance: str = CLEARANCE_NOT_AUTO
+    dismissal: str = DISMISSAL_NOT_PERMITTED
+
+    @property
+    def auto_clearable(self) -> bool:
+        return self.clearance == CLEARANCE_AUTO
 
 
 @dataclass(frozen=True)
@@ -504,8 +532,22 @@ def parse_pathway(raw: Any) -> Pathway:
     esc_ids, esc_prios = set(), set()
     for i, re_ in enumerate(raw["escalations"]):
         where = f"escalations[{i}]"
-        if not isinstance(re_, dict) or set(re_) != _ESCALATION_KEYS:
-            problems.add(f"{where}: needs exactly {sorted(_ESCALATION_KEYS)}.")
+        if (not isinstance(re_, dict) or not _ESCALATION_KEYS <= set(re_)
+                or set(re_) - _ESCALATION_KEYS - _ESCALATION_OPTIONAL):
+            problems.add(f"{where}: needs exactly {sorted(_ESCALATION_KEYS)} plus optional "
+                         f"{sorted(_ESCALATION_OPTIONAL)}.")
+            continue
+        clearance = re_.get("clearance", default_clearance(raw.get("is_synthetic")))
+        if _key(clearance) not in CLEARANCE_POLICIES:
+            problems.add(f"{where}: clearance must be one of {CLEARANCE_POLICIES}.")
+            continue
+        dismissal = re_.get("dismissal", DISMISSAL_NOT_PERMITTED)
+        if _key(dismissal) not in DISMISSAL_POLICIES:
+            problems.add(f"{where}: dismissal must be one of {DISMISSAL_POLICIES}.")
+            continue
+        if dismissal == DISMISSAL_PROTOCOL and raw.get("is_synthetic") is not True:
+            problems.add(f"{where}: a protocol-defined dismissal requires separate clinical validation and is "
+                         "not accepted for non-synthetic content.")
             continue
         if not isinstance(re_["id"], str) or not _ID.match(re_["id"]) or re_["id"] in esc_ids:
             problems.add(f"{where}: id must be a unique identifier.")
@@ -533,7 +575,7 @@ def parse_pathway(raw: Any) -> Pathway:
         esc_ids.add(re_["id"])
         esc_prios.add(re_["priority"])
         escalations.append(Escalation(re_["id"], re_["priority"], pred, target.node_id, re_["reason"],
-                                      re_["on_unknown"], re_["when"]))
+                                      re_["on_unknown"], re_["when"], clearance, dismissal))
 
     if problems.items:
         raise PathwayDefinitionError("Invalid pathway definition.", problems.items)

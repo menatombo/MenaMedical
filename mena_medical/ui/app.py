@@ -341,18 +341,23 @@ def _smoke_assessment(app: "MenaMedicalApp") -> Dict[str, object]:
         reference["warnings_visible"] = DEV_BANNER in ref_text and CONTENT_LABEL in ref_text
         a.back_from_reference()
         reference["state_preserved"] = a.state is before and a.evaluation.current_node == "c_end"
-    # Audited correction: the engine (not the UI) re-evaluates the escalation.
-    a.request_correction("q_beeps", 3, "smoke test: pretend typo")
+    # Acknowledgment is recorded but never clears the escalation.
+    a.acknowledge()
+    acknowledged = bool(a.evaluation.escalated and a.evaluation.acknowledged_escalations
+                        and a.escalation_label is not None)
+    # Audited correction of an input error (structured reason code): the engine
+    # (not the UI) re-evaluates the escalation.
+    a.request_correction("q_beeps", 3, "accidental_selection")
     correction = {"outcome": a.last_correction.outcome if a.last_correction else "none",
                   "node": a.evaluation.current_node, "escalated": a.evaluation.escalated}
     a.reset()
     steps.append(a.evaluation.current_node)
     ok = (steps == ["q_power", "q_beeps", "c_end", "q_power"] and escalated and warnings
-          and not a.evaluation.escalated and all(reference.values())
+          and not a.evaluation.escalated and all(reference.values()) and acknowledged
           and correction == {"outcome": "applied", "node": "q_glitter", "escalated": False})
     app.show_home()
     return {"ok": ok, "steps": steps, "escalation_banner": escalated, "warnings_visible": warnings,
-            "reference": reference, "correction": correction}
+            "reference": reference, "acknowledged_still_active": acknowledged, "correction": correction}
 
 
 def run_smoke_test(services: AppServices) -> Dict[str, object]:

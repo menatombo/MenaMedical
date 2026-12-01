@@ -190,7 +190,8 @@
           },
           "target": "c_sandbox",
           "reason": "[SYNTHETIC] Pretend glitter smoke reported (test escalation).",
-          "on_unknown": "flag"
+          "on_unknown": "flag",
+          "clearance": "auto_on_correction"
         },
         {
           "id": "esc_beeps",
@@ -202,7 +203,8 @@
           },
           "target": "c_end",
           "reason": "[SYNTHETIC] Fifteen or more pretend beeps (test escalation).",
-          "on_unknown": "flag"
+          "on_unknown": "flag",
+          "clearance": "auto_on_correction"
         }
       ]
     },
@@ -312,7 +314,21 @@
           },
           "target": "c_purple",
           "reason": "[SYNTHETIC] Pretend purple glow (test escalation).",
-          "on_unknown": "escalate"
+          "on_unknown": "escalate",
+          "clearance": "auto_on_correction"
+        },
+        {
+          "id": "esc_soggy",
+          "priority": 20,
+          "when": {
+            "op": "eq",
+            "question": "q_soil",
+            "value": "soggy"
+          },
+          "target": "c_purple",
+          "reason": "[SYNTHETIC] Pretend soggy soil reported (test escalation that is never cleared automatically).",
+          "on_unknown": "flag",
+          "clearance": "not_auto_clearable"
         }
       ]
     }

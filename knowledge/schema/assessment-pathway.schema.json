@@ -234,6 +234,21 @@
             "flag"
           ],
           "description": "What happens when the condition evaluates to UNKNOWN (missing or 'unknown' answers): 'escalate' triggers the escalation once one of its questions has been reached; 'flag' does not trigger but reports an unresolved check. Chosen by clinical reviewers, never defaulted by engineering."
+        },
+        "clearance": {
+          "enum": [
+            "auto_on_correction",
+            "not_auto_clearable"
+          ],
+          "description": "Per-condition clearance policy. 'auto_on_correction': a correction of an erroneous input (reason code accidental_selection, misunderstood_question or incorrect_information) may clear the escalation once its condition is definitely FALSE, and explicit resolution is allowed when it is FALSE. 'not_auto_clearable': no correction or resolution ever clears it. If omitted: auto_on_correction for synthetic test content only, not_auto_clearable otherwise. Acknowledgment never clears an escalation. Real protocols need clinically validated values."
+        },
+        "dismissal": {
+          "enum": [
+            "not_permitted",
+            "protocol_defined"
+          ],
+          "default": "not_permitted",
+          "description": "Whether the protocol defines a dismissal for this escalation. 'protocol_defined' is accepted for synthetic content only, pending separate clinical validation. Dismissal is never available from the user interface."
         }
       }
     },

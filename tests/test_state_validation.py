@@ -9,6 +9,7 @@ import unittest
 from mena_medical.assessment.definition import UNKNOWN
 from mena_medical.assessment.engine import AssessmentState
 from mena_medical.errors import StateValidationError
+from tests.helpers import operator
 from tests.test_assessment_engine import PLANT, ROBOT, make_engine
 
 JUNK = [None, True, False, 0, -1, 1.5, "", "x", "unknown", [], [None], {}, {"a": 1}, ["a", "a"], 10 ** 30]
@@ -28,10 +29,12 @@ def build_states(engine):
     out.append(s)  # terminal
     e = engine.submit(engine.submit(engine.start(*ROBOT), "q_power", "on"), "q_beeps", 16)
     out.append(e)  # escalated
-    e = engine.correct(e, "q_beeps", 2, "recorded wrongly", "tester")
-    out.append(e)
-    e = engine.clear_escalation(e, "esc_beeps", "rechecked", "tester")
-    out.append(e)  # cleared, replayed
+    e = engine.acknowledge_escalation(e, "esc_beeps", operator())
+    out.append(e)  # acknowledged, still escalated
+    e = engine.request_correction(e, "q_beeps", 2, "changed_circumstances", operator()).state
+    out.append(e)  # corrected, escalation retained (non-erroneous reason)
+    e = engine.resolve_escalation(e, "esc_beeps", "changed_circumstances", operator())
+    out.append(e)  # resolved, replayed
     out.append(engine.reassess(e, {"q_power": "flickering"}))
     out.append(engine.reset(e))
     p = engine.submit(engine.submit(engine.start(*PLANT), "q_soil", "dry"), "q_glowing", UNKNOWN)
@@ -85,7 +88,8 @@ class StructuralTests(unittest.TestCase):
             AssessmentState.from_dict(bad)
 
     def test_format_version(self):
-        for v in (0, 2, "1", 1.0, True, None):
+        # Adjusted (round 2): the state format is now 2, so 1 is rejected too.
+        for v in (0, 1, 3, "2", 2.0, True, None):
             bad = copy.deepcopy(self.states[1])
             bad["state_format"] = v
             with self.assertRaises(StateValidationError, msg=repr(v)):

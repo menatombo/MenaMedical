@@ -8,7 +8,7 @@ from mena_medical.assessment.definition import UNKNOWN, parse_pathway
 from mena_medical.assessment.engine import STATUS_COMPLETE, STATUS_IN_PROGRESS, AssessmentEngine, AssessmentState
 from mena_medical.errors import (InvalidAnswerError, InvalidTransitionError, PathwayDefinitionError,
                                  PathwayUnavailableError, TerminalStateError)
-from tests.helpers import plant_definition, robot_definition
+from tests.helpers import operator, plant_definition, robot_definition
 
 ROBOT = ("synthetic.robot_maintenance", "1.0.0-synthetic")
 PLANT = ("synthetic.houseplant_watering", "1.0.0-synthetic")
@@ -87,7 +87,7 @@ class QuestionFlowTests(unittest.TestCase):
         with self.assertRaises(InvalidTransitionError):
             self.e.submit(s, "nonexistent", "x")
         with self.assertRaises(InvalidTransitionError):
-            self.e.correct(s, "q_power", "off", "typo", "tester")  # never answered
+            self.e.request_correction(s, "q_power", "off", "accidental_selection", operator())  # never answered
 
     def test_terminal_state(self):
         s = self.e.submit(self.e.start(*ROBOT), "q_power", "off")
@@ -197,7 +197,8 @@ class CriticalStateTests(unittest.TestCase):
         ev = self.e.evaluate(s)
         self.assertTrue(ev.at_critical_node)
         self.assertEqual(ev.escalation_reasons, ("[SYNTHETIC] Pretend glitter smoke reported (test escalation).",))
-        self.assertIn("clear_escalation", ev.allowed_actions)
+        self.assertIn("acknowledge_escalation", ev.allowed_actions)
+        self.assertNotIn("resolve_escalation", ev.allowed_actions)  # condition still TRUE
 
     def test_escalation_is_sticky_across_answers(self):
         s = self.e.submit(self._to_glitter(), "q_glitter", True)
@@ -213,31 +214,43 @@ class CriticalStateTests(unittest.TestCase):
         self.assertEqual(s.current_node, "c_sandbox")
         self.assertEqual(s.audit[-1]["action"], "reassess")
 
-    def test_correction_does_not_clear_escalation(self):
+    def test_non_erroneous_correction_does_not_clear_escalation(self):
+        # Adjusted (round 2): a correction whose reason code does not say the
+        # input was erroneous never clears an escalation, even when the
+        # condition becomes FALSE.
         s = self.e.submit(self._to_glitter(), "q_glitter", True)
-        s = self.e.correct(s, "q_glitter", False, "tapped wrong button (pretend)", "tester")
-        self.assertTrue(s.escalated)
-        self.assertEqual(s.audit[-1]["action"], "correct")
-        self.assertEqual(s.audit[-1]["previous"], {"q_glitter": True})
+        r = self.e.request_correction(s, "q_glitter", False, "changed_circumstances", operator())
+        self.assertTrue(r.state.escalated)
+        self.assertEqual(r.retained, ("esc_glitter",))
+        correct = [a for a in r.state.audit if a["action"] == "correct"][0]
+        self.assertEqual(correct["previous"], {"q_glitter": True})
+        self.assertEqual(correct["reason_code"], "changed_circumstances")
+        self.assertEqual(correct["actor"]["kind"], "unauthenticated_local_operator")
+        self.assertIs(correct["actor"]["verified"], False)
 
-    def test_clear_requires_reason_actor_and_resolved_condition(self):
+    def test_resolution_requires_code_actor_and_resolved_condition(self):
+        # Adjusted (round 2): replaces the free-text clear_escalation test.
         s = self.e.submit(self._to_glitter(), "q_glitter", True)
         with self.assertRaises(InvalidTransitionError):
-            self.e.clear_escalation(s, "esc_glitter", "", "tester")
+            self.e.resolve_escalation(s, "esc_glitter", "free text reason", operator())
         with self.assertRaises(InvalidTransitionError):
-            self.e.clear_escalation(s, "esc_glitter", "reason", "  ")
+            self.e.resolve_escalation(s, "esc_glitter", "changed_circumstances", "tester")  # unstructured actor
         with self.assertRaises(InvalidTransitionError):  # condition still true
-            self.e.clear_escalation(s, "esc_glitter", "reason", "tester")
+            self.e.resolve_escalation(s, "esc_glitter", "changed_circumstances", operator())
         with self.assertRaises(InvalidTransitionError):
-            self.e.clear_escalation(s, "esc_beeps", "reason", "tester")  # not active
-        s = self.e.correct(s, "q_glitter", False, "recorded wrongly (pretend)", "tester")
-        cleared = self.e.clear_escalation(s, "esc_glitter", "corrected input (pretend)", "tester")
-        self.assertFalse(cleared.escalated)
-        self.assertEqual(cleared.cleared_escalations, ["esc_glitter"])
-        self.assertEqual(cleared.current_node, "q_oil")  # replayed ordinary navigation
-        actions = [a["action"] for a in cleared.audit]
+            self.e.resolve_escalation(s, "esc_beeps", "changed_circumstances", operator())  # not active
+        s = self.e.request_correction(s, "q_glitter", False, "newly_available_information", operator()).state
+        self.assertTrue(s.escalated)  # a non-erroneous correction keeps it
+        with self.assertRaises(InvalidTransitionError):  # erroneous-input codes belong to correction
+            self.e.resolve_escalation(s, "esc_glitter", "accidental_selection", operator())
+        resolved = self.e.resolve_escalation(s, "esc_glitter", "newly_available_information", operator())
+        self.assertFalse(resolved.escalated)
+        self.assertEqual(resolved.cleared_escalations, ["esc_glitter"])
+        self.assertEqual(resolved.current_node, "q_oil")  # replayed ordinary navigation
+        actions = [a["action"] for a in resolved.audit]
         self.assertIn("escalation_triggered", actions)
-        self.assertIn("escalation_cleared", actions)
+        self.assertIn("escalation_resolved", actions)
+        self.assertNotIn("escalation_cleared_by_correction", actions)
 
     def test_escalation_via_integer_threshold_and_priority(self):
         s = self._to_glitter(beeps=15)

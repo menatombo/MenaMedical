@@ -67,5 +67,17 @@ class TerminalStateError(InvalidTransitionError):
     """The session has reached a terminal node; only reset or audited actions are allowed."""
 
 
+class SessionStoreError(MenaMedicalError):
+    """Optional session persistence failed; the in-memory session is unaffected."""
+
+
+class SessionStoreCorruptError(SessionStoreError):
+    """The session store file or a stored session failed integrity checks. It is left untouched."""
+
+
+class SessionStoreIncompatibleError(SessionStoreError):
+    """The session store uses a storage format or codec this build does not understand."""
+
+
 class InferenceUnavailableError(MenaMedicalError):
     """Optional local inference is not available."""

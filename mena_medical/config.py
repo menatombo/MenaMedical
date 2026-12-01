@@ -32,7 +32,14 @@ ALLOWED_SETTINGS = {
     "data_dir": str,
     "font_scale": (int, float),
     "ai_assistant_enabled": bool,
+    "session_persistence_enabled": bool,
+    "session_retention_days": int,
 }
+
+# Session persistence is off by default (session-only). Enabling it here only
+# *allows* the UI to offer it; the operator must also opt in on screen.
+DEFAULT_SESSION_RETENTION_DAYS = 7
+MAX_SESSION_RETENTION_DAYS = 30  # no automatic indefinite retention
 
 MAX_SETTINGS_BYTES = 64 * 1024
 
@@ -47,6 +54,8 @@ class Settings:
     # Reserved. Local inference is not wired in this build; the value is read
     # only so that it can be reported, never to start a model.
     ai_assistant_enabled: bool = False
+    session_persistence_enabled: bool = False
+    session_retention_days: int = DEFAULT_SESSION_RETENTION_DAYS
     warnings: Tuple[str, ...] = field(default_factory=tuple)
 
 
@@ -81,6 +90,8 @@ def parse_settings(raw: Dict[str, Any], warnings: Optional[List[str]] = None) ->
         # and never accept a non-bool (e.g. the string "true") where a bool is wanted.
         if expected is bool:
             ok = isinstance(value, bool)
+        elif expected is int:
+            ok = isinstance(value, int) and not isinstance(value, bool)
         elif expected == (int, float):
             ok = isinstance(value, (int, float)) and not isinstance(value, bool)
         else:
@@ -101,6 +112,11 @@ def parse_settings(raw: Dict[str, Any], warnings: Optional[List[str]] = None) ->
     if not (0.75 <= scale <= 2.5):
         warnings.append("font_scale out of range (0.75-2.5); using 1.0.")
         scale = 1.0
+    retention = clean.get("session_retention_days", DEFAULT_SESSION_RETENTION_DAYS)
+    if not (1 <= retention <= MAX_SESSION_RETENTION_DAYS):
+        warnings.append(f"session_retention_days out of range (1-{MAX_SESSION_RETENTION_DAYS}); "
+                        f"using {DEFAULT_SESSION_RETENTION_DAYS}.")
+        retention = DEFAULT_SESSION_RETENTION_DAYS
     return Settings(
         content_channel=channel,
         clinical_release_id=release,
@@ -108,6 +124,8 @@ def parse_settings(raw: Dict[str, Any], warnings: Optional[List[str]] = None) ->
         data_dir=clean.get("data_dir"),
         font_scale=scale,
         ai_assistant_enabled=clean.get("ai_assistant_enabled", False),
+        session_persistence_enabled=clean.get("session_persistence_enabled", False),
+        session_retention_days=retention,
         warnings=tuple(warnings),
     )
 

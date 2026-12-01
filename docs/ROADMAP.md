@@ -63,10 +63,14 @@ flowchart LR
   withdrawal rules) and synthetic UI wiring implemented 2026-11-30 (question
   screen, unknown options, persistent escalation banner, reassessment, reset,
   blocked-content view). Audited correction workflow and UI, and offline
-  reference navigation from findings by stable id, added 2026-11-30. Session
-  persistence is designed in `docs/SESSION_PERSISTENCE_PROPOSAL.md` and awaits
-  approval. Remaining: persistence (after approval), user-controlled export,
-  reviewer-defined rules.
+  reference navigation from findings by stable id, added 2026-11-30. Four
+  distinct escalation operations (correction, resolution, acknowledgment,
+  dismissal) with per-condition clearance policies, structured operator
+  identity and reason codes, load-time reference coverage validation, and
+  opt-in session persistence (`docs/SESSION_PERSISTENCE.md`) added
+  2026-11-30. Remaining: a protecting codec or full-database encryption
+  (needs approval), user-controlled export, reviewer-defined rules and
+  clinically validated clearance policies.
 
 ## Phase 4 — Local inference integration
 
